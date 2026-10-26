@@ -48,6 +48,58 @@ def test_find_best_match_no_match(dummy_student):
     assert confidence == 0.0
 
 
+def _emb_at_similarity(base, sim, seed):
+    """Unit vector whose cosine similarity with `base` is exactly `sim`."""
+    rng = np.random.default_rng(seed)
+    r = rng.standard_normal(base.shape).astype(np.float32)
+    r -= np.dot(r, base) * base            # orthogonal to base
+    r /= np.linalg.norm(r)
+    return (sim * base + np.sqrt(1 - sim ** 2) * r).astype(np.float32)
+
+
+def _student(sid, encodings):
+    return {"id": sid, "name": f"S{sid}", "student_number": sid, "encodings": encodings}
+
+
+# ── Margin check — two close candidates are rejected as ambiguous ─────────────
+def test_find_best_match_rejects_ambiguous_margin(dummy_embedding):
+    from face_utils import find_best_match
+    a = _student("a", [_emb_at_similarity(dummy_embedding, 0.58, 1)])
+    b = _student("b", [_emb_at_similarity(dummy_embedding, 0.55, 2)])   # only 0.03 behind
+    match, conf = find_best_match(dummy_embedding, [a, b], tolerance=0.50, min_margin=0.08, top_k=2)
+    assert match is None and conf == 0.0
+
+
+def test_find_best_match_accepts_clear_winner(dummy_embedding):
+    from face_utils import find_best_match
+    a = _student("a", [_emb_at_similarity(dummy_embedding, 0.70, 1)])
+    b = _student("b", [_emb_at_similarity(dummy_embedding, 0.45, 2)])
+    match, conf = find_best_match(dummy_embedding, [a, b], tolerance=0.50, min_margin=0.08, top_k=2)
+    assert match is not None and match["id"] == "a"
+    assert conf > 0
+
+
+# ── top_k — one strong embedding can't carry a student whose others are weak ──
+def test_find_best_match_top_k_blocks_single_weak_embedding(dummy_embedding):
+    from face_utils import find_best_match
+    # one embedding crosses 0.50 on its own, the other is ~unrelated: mean(0.55, 0.0) < 0.50
+    s = _student("a", [_emb_at_similarity(dummy_embedding, 0.55, 1),
+                       _emb_at_similarity(dummy_embedding, 0.0, 2)])
+    old_style, _ = find_best_match(dummy_embedding, [s], tolerance=0.50, min_margin=0.0, top_k=1)
+    new_style, _ = find_best_match(dummy_embedding, [s], tolerance=0.50, min_margin=0.0, top_k=2)
+    assert old_style is not None      # single-best behaviour would have accepted
+    assert new_style is None          # top-2 mean rejects it
+
+
+def test_find_best_match_genuine_multi_embedding_passes(dummy_embedding):
+    from face_utils import find_best_match
+    s = _student("a", [_emb_at_similarity(dummy_embedding, 0.72, 1),
+                       _emb_at_similarity(dummy_embedding, 0.65, 2),
+                       _emb_at_similarity(dummy_embedding, 0.40, 3)])
+    match, _ = find_best_match(dummy_embedding, [s], tolerance=0.50, min_margin=0.08, top_k=2)
+    assert match is not None
+
+
 # ── TC-013: find_best_match — empty student list ──────────────────────────────
 def test_find_best_match_empty_list(dummy_embedding):
     """Empty students list → (None, 0.0) without exception."""

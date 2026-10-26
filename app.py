@@ -40,7 +40,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
 from config import (
-    PORT, DEBUG, SECRET_KEY, FACE_MATCH_TOLERANCE,
+    PORT, DEBUG, SECRET_KEY, FACE_MATCH_TOLERANCE, FACE_MATCH_MIN_MARGIN, FACE_MATCH_TOP_K,
     CACHE_TTL_SECONDS, SELF_URL, ZOHO_STUDENT_REPORT, ZOHO_ATTENDANCE_REPORT,
     RENDER_API_KEY, RENDER_SERVICE_ID, ADMIN_SECRET,
     ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_DATA_CENTER, ZOHO_ENVIRONMENT, ZOHO_REDIRECT_URI,
@@ -2195,7 +2195,8 @@ def verify():
 
         # ── 4. Match ──────────────────────────────────────────────────────────
         best_match, confidence = find_best_match(
-            submitted_encoding, students, tolerance=FACE_MATCH_TOLERANCE
+            submitted_encoding, students, tolerance=FACE_MATCH_TOLERANCE,
+            min_margin=FACE_MATCH_MIN_MARGIN, top_k=FACE_MATCH_TOP_K,
         )
         if not best_match:
             logger.info("No face match found.")

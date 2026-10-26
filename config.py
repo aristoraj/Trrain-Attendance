@@ -71,16 +71,40 @@ ZOHO_ENVIRONMENT = os.environ.get("ZOHO_ENVIRONMENT", "")   # "" = production (d
 
 # ─── Face Recognition Settings ────────────────────────────────────────────────
 try:
-    FACE_MATCH_TOLERANCE = float(os.environ.get("FACE_MATCH_TOLERANCE", "0.40"))
+    FACE_MATCH_TOLERANCE = float(os.environ.get("FACE_MATCH_TOLERANCE", "0.50"))
     if not (0.20 <= FACE_MATCH_TOLERANCE <= 0.80):
         _cfg_logger.critical(
             f"FACE_MATCH_TOLERANCE={FACE_MATCH_TOLERANCE} is outside safe range [0.20, 0.80]. "
-            "Clamping to 0.40 — set a value between 0.20 and 0.80."
+            "Clamping to 0.50 — set a value between 0.20 and 0.80."
         )
-        FACE_MATCH_TOLERANCE = 0.40
+        FACE_MATCH_TOLERANCE = 0.50
 except (ValueError, TypeError):
-    _cfg_logger.critical("FACE_MATCH_TOLERANCE is not a valid float — using default 0.40.")
-    FACE_MATCH_TOLERANCE = 0.40
+    _cfg_logger.critical("FACE_MATCH_TOLERANCE is not a valid float — using default 0.50.")
+    FACE_MATCH_TOLERANCE = 0.50
+
+# The winning student must beat the best *other* student by at least this much,
+# otherwise the match is treated as ambiguous and rejected (user retries).
+try:
+    FACE_MATCH_MIN_MARGIN = float(os.environ.get("FACE_MATCH_MIN_MARGIN", "0.08"))
+    if not (0.0 <= FACE_MATCH_MIN_MARGIN <= 0.30):
+        _cfg_logger.critical(
+            f"FACE_MATCH_MIN_MARGIN={FACE_MATCH_MIN_MARGIN} is outside safe range [0.0, 0.30]. Clamping to 0.08."
+        )
+        FACE_MATCH_MIN_MARGIN = 0.08
+except (ValueError, TypeError):
+    _cfg_logger.critical("FACE_MATCH_MIN_MARGIN is not a valid float — using default 0.08.")
+    FACE_MATCH_MIN_MARGIN = 0.08
+
+# A student's score is the mean of their top-N embedding similarities, not the
+# single best one, so one weak/wrongly-learned embedding can't carry a match alone.
+try:
+    FACE_MATCH_TOP_K = int(os.environ.get("FACE_MATCH_TOP_K", "2"))
+    if not (1 <= FACE_MATCH_TOP_K <= 5):
+        _cfg_logger.critical(f"FACE_MATCH_TOP_K={FACE_MATCH_TOP_K} is outside [1, 5]. Using 2.")
+        FACE_MATCH_TOP_K = 2
+except (ValueError, TypeError):
+    _cfg_logger.critical("FACE_MATCH_TOP_K is not a valid integer — using default 2.")
+    FACE_MATCH_TOP_K = 2
 
 try:
     # Minimum match confidence (see find_best_match's 0-100 scale) required before

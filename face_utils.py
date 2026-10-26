@@ -226,18 +226,29 @@ def encode_face_from_bytes(image_bytes: bytes):
 
 # ── Face matching ─────────────────────────────────────────────────────────────
 
-def find_best_match(submitted_embedding: np.ndarray, students: list, tolerance: float = 0.40):
+def find_best_match(
+    submitted_embedding: np.ndarray,
+    students: list,
+    tolerance: float = 0.50,
+    min_margin: float = 0.08,
+    top_k: int = 2,
+):
     """
     Find the best-matching student using cosine similarity.
     InsightFace normed embeddings: dot product = cosine similarity in [-1, 1].
 
     Each student dict must have "encodings": [np.ndarray, ...] — a list of one
     or more stored embeddings (enrollment photo + verified live captures).
-    The best similarity across ALL stored embeddings is used per student.
 
-    tolerance: minimum cosine similarity to accept as a match.
-      buffalo_l recommended range: 0.35 (permissive) – 0.45 (strict).
-      Default 0.40 balances accuracy vs false-reject rate for 1200 Indian students.
+    A student's score is the mean of their `top_k` highest similarities (or of
+    all they have, if fewer). Taking only the single best embedding meant every
+    extra stored embedding was another chance to cross the tolerance, so one weak
+    or wrongly-learned embedding could carry a false match on its own.
+
+    tolerance:  minimum student score to accept as a match.
+    min_margin: the winner must beat the best *other* student by at least this
+                much; otherwise the face is ambiguous and nothing is returned
+                (the user simply retries). Skipped when there is no other student.
     """
     if not students:
         return None, 0.0
@@ -256,24 +267,43 @@ def find_best_match(submitted_embedding: np.ndarray, students: list, tolerance: 
     matrix = np.array(all_embeddings, dtype=np.float32)           # (total_embs, 512)
     similarities = np.dot(matrix, submitted_embedding.astype(np.float32))  # (total_embs,)
 
-    best_flat_idx = int(np.argmax(similarities))
-    best_sim = float(similarities[best_flat_idx])
-    best_student_idx = student_indices[best_flat_idx]
+    # Per-student score = mean of that student's top_k similarities
+    per_student: dict = {}
+    for sim, idx in zip(similarities, student_indices):
+        per_student.setdefault(idx, []).append(float(sim))
+    k = max(1, int(top_k))
+    scores = {
+        idx: float(np.mean(sorted(sims, reverse=True)[:k]))
+        for idx, sims in per_student.items()
+    }
+
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    best_student_idx, best_score = ranked[0]
+    runner_up_idx, runner_up_score = ranked[1] if len(ranked) > 1 else (None, None)
+    margin = (best_score - runner_up_score) if runner_up_score is not None else None
 
     logger.info(
-        f"Best similarity: {best_sim:.3f} (tolerance: {tolerance}) "
+        f"Best similarity: {best_score:.3f} (tolerance: {tolerance}) "
         f"— student: {students[best_student_idx]['name']} "
-        f"({len(all_embeddings)} total embeddings across {len(students)} students)"
+        + (f"| runner-up: {runner_up_score:.3f} {students[runner_up_idx]['name']} "
+           f"(margin {margin:.3f}, min {min_margin}) " if margin is not None else "")
+        + f"({len(all_embeddings)} total embeddings across {len(students)} students)"
     )
 
-    if best_sim >= tolerance:
-        # Scale to 0–100% between tolerance and 0.75 (practical upper bound)
-        confidence = round(
-            min((best_sim - tolerance) / (0.75 - tolerance) * 100, 99.9), 1
-        )
-        return students[best_student_idx], confidence
+    if best_score < tolerance:
+        return None, 0.0
 
-    return None, 0.0
+    if margin is not None and margin < min_margin:
+        logger.warning(
+            f"Ambiguous match rejected: {students[best_student_idx]['name']} {best_score:.3f} vs "
+            f"{students[runner_up_idx]['name']} {runner_up_score:.3f} (margin {margin:.3f} < {min_margin})"
+        )
+        return None, 0.0
+
+    # Scale to 0–100% between tolerance and 0.75 (practical upper bound)
+    upper = max(0.75, tolerance + 0.10)
+    confidence = round(min((best_score - tolerance) / (upper - tolerance) * 100, 99.9), 1)
+    return students[best_student_idx], confidence
 
 
 # ── Embedding serialisation ───────────────────────────────────────────────────

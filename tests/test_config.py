@@ -18,15 +18,15 @@ def reload_config(env_overrides: dict):
 
 # ── TC-003: FACE_MATCH_TOLERANCE range validation ─────────────────────────────
 def test_face_match_tolerance_too_high():
-    """FACE_MATCH_TOLERANCE=2.0 → clamped to 0.40."""
+    """FACE_MATCH_TOLERANCE=2.0 → clamped to 0.50."""
     cfg = reload_config({"FACE_MATCH_TOLERANCE": "2.0"})
-    assert cfg.FACE_MATCH_TOLERANCE == 0.40
+    assert cfg.FACE_MATCH_TOLERANCE == 0.50
 
 
 def test_face_match_tolerance_negative():
-    """FACE_MATCH_TOLERANCE=-0.5 → clamped to 0.40."""
+    """FACE_MATCH_TOLERANCE=-0.5 → clamped to 0.50."""
     cfg = reload_config({"FACE_MATCH_TOLERANCE": "-0.5"})
-    assert cfg.FACE_MATCH_TOLERANCE == 0.40
+    assert cfg.FACE_MATCH_TOLERANCE == 0.50
 
 
 def test_face_match_tolerance_valid():
