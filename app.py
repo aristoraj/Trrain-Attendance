@@ -4701,6 +4701,57 @@ def admin_sync_centre_gps():
     })
 
 
+@app.route("/api/admin/sync-student-centres", methods=["POST"])
+def admin_sync_student_centres():
+    """
+    Find students in student_cache with centre_id='' then fetch only those IDs
+    from Zoho (CV_Management) to get their Centre_Name and update the DB.
+    """
+    err = _admin_auth()
+    if err: return err
+
+    try:
+        # 1. Find student IDs that actually need updating
+        with att_queue._db() as conn:
+            rows = conn.execute(
+                att_queue._q("SELECT DISTINCT student_id FROM student_cache WHERE centre_id = ''")
+            ).fetchall()
+        missing_ids = [r["student_id"] for r in rows]
+
+        if not missing_ids:
+            return jsonify({"success": True, "zoho_records": 0, "db_rows_updated": 0,
+                            "message": "All students already have centre_id — nothing to update."})
+
+        logger.info(f"[SyncStudentCentres] {len(missing_ids)} students need centre_id update.")
+
+        # 2. Fetch only those student IDs from Zoho (batch by criteria, 50 at a time)
+        mapping: dict = {}
+        batch_size = 50
+        from config import FIELD_STUDENT_CENTER
+        for env in ["", "development"]:
+            try:
+                partial = zoho.fetch_student_centre_map(env=env, student_ids=missing_ids)
+                for sid, cid in partial.items():
+                    if sid not in mapping:
+                        mapping[sid] = cid
+            except Exception as e:
+                logger.warning(f"[SyncStudentCentres] env='{env or 'production'}': {e}")
+
+        # 3. Update DB
+        updated = att_queue.bulk_update_student_centre_ids(mapping)
+        logger.info(f"[SyncStudentCentres] updated {updated} rows from {len(mapping)} Zoho records.")
+        return jsonify({
+            "success": True,
+            "students_missing": len(missing_ids),
+            "zoho_records": len(mapping),
+            "db_rows_updated": updated,
+            "message": f"{len(missing_ids)} students had no centre_id — fetched {len(mapping)} from Zoho, updated {updated} DB rows.",
+        })
+    except Exception as e:
+        logger.error(f"[SyncStudentCentres] {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @app.route("/api/admin/stats")
 def admin_stats():
     err = _admin_auth()

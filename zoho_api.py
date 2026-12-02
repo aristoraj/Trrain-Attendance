@@ -1637,6 +1637,65 @@ class ZohoCreatorAPI:
 
         logger.info(f"sync_centres_meta: resolved {resolved}/{len(pending)} centre(s)")
 
+    def fetch_student_centre_map(self, env: str = "", student_ids: list | None = None) -> dict:
+        """
+        Lightweight fetch: returns {student_id: centre_id}.
+        No photo downloads, no encoding — just ID + Centre_Name field.
+
+        If student_ids is provided, fetches only those records (batched by 50
+        IDs per Zoho criteria call).  Otherwise fetches all students paginated.
+        """
+        url = f"{self._base_url}/report/{ZOHO_STUDENT_REPORT}"
+        mapping: dict = {}
+
+        def _extract(records):
+            for rec in records:
+                sid = str(rec.get("ID") or "").strip()
+                if not sid:
+                    continue
+                centre_raw = rec.get(FIELD_STUDENT_CENTER) or {}
+                cid = str(centre_raw.get("ID") or "") if isinstance(centre_raw, dict) else ""
+                if cid:
+                    mapping[sid] = cid
+
+        if student_ids:
+            # Fetch only the IDs that need updating, 50 at a time
+            batch_size = 50
+            for i in range(0, len(student_ids), batch_size):
+                batch = student_ids[i:i + batch_size]
+                criteria = "||".join(f"(ID=={sid})" for sid in batch)
+                params = {"criteria": criteria, "limit": batch_size,
+                          "fields": f"ID,{FIELD_STUDENT_CENTER}"}
+                try:
+                    resp = self._request("get", url, params=params, env=env, timeout=30)
+                    resp.raise_for_status()
+                    _extract(resp.json().get("data", []))
+                except Exception as e:
+                    logger.warning(f"fetch_student_centre_map batch {i}: {e}")
+        else:
+            # Full paginated fetch
+            page_start = 1
+            page_size  = 200
+            while True:
+                params = {"from": page_start, "limit": page_size,
+                          "fields": f"ID,{FIELD_STUDENT_CENTER}"}
+                try:
+                    resp = self._request("get", url, params=params, env=env, timeout=30)
+                    resp.raise_for_status()
+                except Exception as e:
+                    logger.warning(f"fetch_student_centre_map page {page_start}: {e}")
+                    break
+                records = resp.json().get("data", [])
+                if not records:
+                    break
+                _extract(records)
+                if len(records) < page_size:
+                    break
+                page_start += page_size
+
+        logger.info(f"fetch_student_centre_map: {len(mapping)} students with centre from env='{env or 'production'}'")
+        return mapping
+
     # ─── Utility ───────────────────────────────────────────────────────────────
 
     def test_connection(self) -> dict:

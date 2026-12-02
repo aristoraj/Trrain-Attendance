@@ -540,6 +540,25 @@ function renderCentresTab() {
   loadCentres();
 }
 
+async function syncStudentCentres() {
+  const btn = document.getElementById('btn-sync-student-centres');
+  const msg = document.getElementById('sync-student-centres-result');
+  btn.disabled = true; btn.textContent = '⟳ Fetching from Zoho…';
+  msg.style.cssText = 'color:#94a3b8';
+  msg.textContent = 'Fetching students without centre_id from Zoho…';
+  try {
+    const d = await api('/sync-student-centres', { method: 'POST' });
+    if (!d) return;
+    msg.style.cssText = 'color:#16a34a;font-weight:600';
+    msg.textContent = d.message || 'Done.';
+  } catch(e) {
+    msg.style.cssText = 'color:#dc2626';
+    msg.textContent = '✗ ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '⟳ Sync Student Centres';
+  }
+}
+
 async function syncCentreGPS() {
   const btn = document.getElementById('btn-sync-gps');
   const msg = document.getElementById('cen-sync-msg');
@@ -868,6 +887,21 @@ function renderToolsTab() {
         </div>
         <button class="btn-search" id="gf-btn" onclick="runGapFill()">Run Gap Fill</button>
         <div id="gf-result" style="margin-top:16px"></div>
+      </div>
+
+      <!-- Sync Student Centres -->
+      <div class="card" style="padding:24px">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+          <span style="font-size:18px">🏫</span>
+          <h3 style="font-size:15px;font-weight:700">Sync Student Centre IDs</h3>
+        </div>
+        <p style="font-size:13px;color:#64748b;margin-bottom:18px;line-height:1.6">
+          Fetches every trainee from Zoho (CV_Management) and updates the
+          <code>centre_id</code> column in student_cache for any row that is
+          currently empty. Required for the GPS distance gate (F1) to work.
+        </p>
+        <button class="btn-search" id="btn-sync-student-centres" onclick="syncStudentCentres()" style="background:#7c3aed">⟳ Sync Student Centres</button>
+        <div id="sync-student-centres-result" style="margin-top:16px;font-size:13px"></div>
       </div>
 
       <!-- Sync Audit -->

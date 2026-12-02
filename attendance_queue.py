@@ -2269,6 +2269,26 @@ class AttendanceQueue:
             ).fetchall()
         return [r["batch_id"] for r in rows]
 
+    def bulk_update_student_centre_ids(self, student_centre_map: dict) -> int:
+        """
+        Update centre_id in student_cache from a {student_id: centre_id} map.
+        Only overwrites rows where centre_id is currently empty.
+        Returns the number of rows updated.
+        """
+        if not student_centre_map:
+            return 0
+        updated = 0
+        with self._db() as conn:
+            for sid, cid in student_centre_map.items():
+                if not cid:
+                    continue
+                result = conn.execute(
+                    self._q("UPDATE student_cache SET centre_id = ? WHERE student_id = ? AND centre_id = ''"),
+                    (cid, sid),
+                )
+                updated += result.rowcount
+        return updated
+
     def load_students_from_db(self, scope_key: str) -> list | None:
         """
         Reconstruct student list from local DB (student_cache + face_embeddings).
