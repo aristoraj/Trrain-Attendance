@@ -393,6 +393,12 @@ function renderStudentCard(r) {
         <div class="photo-slot" id="${photoId}-co"><span class="photo-label">Check-out</span><div class="photo-thumb">loading…</div></div>
       </div>
     </div>
+    <div style="margin-top:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <button class="btn-search" style="background:#7c3aed;font-size:12px;padding:6px 14px"
+        id="re-encode-btn-${r.student_id.replace(/\D/g,'')}"
+        onclick="reEncodeStudent('${r.student_id}')">⟳ Re-encode Photo</button>
+      <span id="re-encode-msg-${r.student_id.replace(/\D/g,'')}" style="font-size:12px"></span>
+    </div>
   </div>`;
 }
 
@@ -415,6 +421,25 @@ async function loadStudentPhotos(studentId) {
   } catch(_) {
     const el = document.getElementById(photoId);
     if (el) el.style.display = 'none';
+  }
+}
+
+async function reEncodeStudent(studentId) {
+  const safeId = studentId.replace(/\D/g,'');
+  const btn = document.getElementById('re-encode-btn-' + safeId);
+  const msg = document.getElementById('re-encode-msg-' + safeId);
+  btn.disabled = true; btn.textContent = '⟳ Encoding…';
+  msg.style.color = '#94a3b8'; msg.textContent = 'Fetching photo from Zoho and encoding…';
+  try {
+    const d = await api('/student/' + studentId + '/re-encode', { method: 'POST' });
+    if (!d) return;
+    msg.style.color = '#16a34a';
+    msg.textContent = `✓ Done — ${d.embedding_count} embedding(s) stored. Reload student to confirm.`;
+  } catch(e) {
+    msg.style.color = '#dc2626';
+    msg.textContent = '✗ ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '⟳ Re-encode Photo';
   }
 }
 

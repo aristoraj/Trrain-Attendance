@@ -4418,6 +4418,68 @@ def admin_student_photos(student_id):
     return jsonify(photos)
 
 
+@app.route("/api/admin/student/<student_id>/re-encode", methods=["POST"])
+def admin_re_encode_student(student_id):
+    """
+    Force re-fetch the student's enrollment photo from Zoho, re-encode the face,
+    save to face_embeddings in the local DB, and patch the in-memory caches.
+    Bypasses the webhook cooldown — intended for manual admin use only.
+    """
+    err = _admin_auth()
+    if err: return err
+
+    student_id = student_id.strip()
+    if not student_id:
+        return jsonify({"error": "student_id required"}), 400
+
+    body = request.get_json(silent=True) or {}
+    env  = _resolve_env(body.get("zoho_environment") or "")
+
+    with att_queue._db() as conn:
+        row = conn.execute(att_queue._q(
+            "SELECT name, scope_key, meta_json FROM student_cache WHERE student_id = ?"
+        ), [student_id]).fetchone()
+    if not row:
+        return jsonify({"error": "Student not found in local DB"}), 404
+
+    import json as _json
+    meta      = {}
+    try: meta = _json.loads(row["meta_json"] or "{}")
+    except Exception: pass
+    centre_id = meta.get("centre_id") or ""
+
+    success, message = zoho.encode_and_save_to_creator(student_id, env=env)
+    if not success:
+        return jsonify({"success": False, "error": message}), 422
+
+    # Re-fetch record and patch caches
+    try:
+        url    = f"{zoho._base_url}/report/{ZOHO_STUDENT_REPORT}/{student_id}"
+        resp   = zoho._request("get", url, env=env, timeout=15)
+        resp.raise_for_status()
+        record = resp.json().get("data")
+        if record:
+            student = zoho._process_record(record, env=env)
+            if student:
+                _inject_or_update_student_in_caches(student, centre_id=centre_id)
+                att_queue.update_student_name_everywhere(
+                    student_id, student["name"], student.get("student_number", ""))
+    except Exception as e:
+        logger.warning(f"[AdminReEncode] cache patch failed for {student_id}: {e}")
+
+    with att_queue._db() as conn:
+        embs = conn.execute(att_queue._q(
+            "SELECT source FROM face_embeddings WHERE student_id = ? AND source != 'no_photo'"
+        ), [student_id]).fetchall()
+
+    logger.info(f"[AdminReEncode] {student_id} re-encoded by admin — {len(embs)} embedding(s)")
+    return jsonify({
+        "success":         True,
+        "message":         message,
+        "embedding_count": len(embs),
+    })
+
+
 @app.route("/api/admin/clear-spoof-block", methods=["POST"])
 def admin_clear_spoof_block():
     err = _admin_auth()
