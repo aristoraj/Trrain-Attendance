@@ -1588,11 +1588,16 @@ class AttendanceQueue:
         with self._db() as conn:
             conn.execute(self._q("DELETE FROM student_cache WHERE scope_key=?"), (scope_key,))
             for s in students:
+                import json as _json
+                _meta = {}
+                try: _meta = _json.loads(s.get("meta_json") or "{}")
+                except Exception: pass
+                _cid = s.get("centre_id") or _meta.get("centre_id") or ""
                 conn.execute(self._q("""
-                    INSERT INTO student_cache (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO student_cache (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, centre_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """), (s["id"], scope_key, s.get("name", ""), s.get("student_number", ""),
-                       True, s.get("batch_id", ""), s.get("meta_json", "{}"), now))
+                       True, s.get("batch_id", ""), s.get("meta_json", "{}"), _cid, now))
         logger.info(f"Saved {len(students)} students to local DB for scope '{scope_key}'.")
 
     def _create_checkin_photos_table(self, conn):
