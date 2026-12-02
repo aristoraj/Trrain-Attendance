@@ -150,8 +150,8 @@ FIELD_CENTRE_NAME        = os.environ.get("FIELD_CENTRE_NAME",        "Centre_Na
 # Field link name of the Zone lookup in the Centres form
 FIELD_CENTRE_ZONE        = os.environ.get("FIELD_CENTRE_ZONE",        "Select_Zone")
 # GPS coordinates on the Centres form (set env vars if field names differ)
-FIELD_CENTRE_LATITUDE    = os.environ.get("FIELD_CENTRE_LATITUDE",    "Latitude")
-FIELD_CENTRE_LONGITUDE   = os.environ.get("FIELD_CENTRE_LONGITUDE",   "Longitude")
+FIELD_CENTRE_LATITUDE    = os.environ.get("FIELD_CENTRE_LATITUDE",    "Centre_Latitude")
+FIELD_CENTRE_LONGITUDE   = os.environ.get("FIELD_CENTRE_LONGITUDE",   "Centre_Longitude")
 # Zones report and name field (used to resolve zone name → zone record ID)
 ZOHO_ZONES_REPORT        = os.environ.get("ZOHO_ZONES_REPORT",        "All_Zones")
 FIELD_ZONE_NAME          = os.environ.get("FIELD_ZONE_NAME",           "Zone_Name")
