@@ -1440,14 +1440,50 @@ def _run_batch_sync_inner():
         f"held {total_held} batch(es); restored {total_restored} batch(es) to Ongoing."
     )
 
-    # Sync zone data for any new or previously-unsynced centres
+    # Sync zone/GPS data for any new, unsynced, or GPS-missing centres
     try:
         centre_ids = att_queue.get_ongoing_centre_ids()
         if centre_ids:
-            logger.info(f"[BatchSync] Syncing zone data for {len(centre_ids)} ongoing centre(s)...")
+            logger.info(f"[BatchSync] Syncing zone/GPS data for {len(centre_ids)} ongoing centre(s)...")
             zoho.sync_centres_meta(centre_ids, env="")
     except Exception as e:
-        logger.error(f"[BatchSync] Zone sync failed: {e}")
+        logger.error(f"[BatchSync] Zone/GPS sync failed: {e}")
+
+    # Safety net: centres with no GPS coordinates (zone known but lat/lng still null)
+    try:
+        gps_missing = att_queue.get_centres_missing_gps()
+        if gps_missing:
+            logger.info(
+                f"[BatchSync] GPS safety net: {len(gps_missing)} centre(s) still missing "
+                f"lat/lng — re-syncing from Zoho..."
+            )
+            zoho.sync_centres_meta(gps_missing, env="")
+        else:
+            logger.info("[BatchSync] GPS safety net: all centres have lat/lng — OK.")
+    except Exception as e:
+        logger.error(f"[BatchSync] GPS safety net failed: {e}")
+
+    # Safety net: students with no centre_id — fetch from Zoho trainee report
+    try:
+        missing_cid = att_queue.get_students_missing_centre_id()
+        if missing_cid:
+            logger.info(
+                f"[BatchSync] Centre-ID safety net: {len(missing_cid)} student(s) "
+                f"with empty centre_id — fetching from Zoho..."
+            )
+            mapping = zoho.fetch_student_centre_map(env="", student_ids=missing_cid)
+            if mapping:
+                updated = att_queue.bulk_update_student_centre_ids(mapping)
+                logger.info(
+                    f"[BatchSync] Centre-ID safety net: updated {updated}/{len(missing_cid)} "
+                    f"student(s) (Zoho returned {len(mapping)} mapping(s))."
+                )
+            else:
+                logger.warning("[BatchSync] Centre-ID safety net: no mapping returned from Zoho.")
+        else:
+            logger.info("[BatchSync] Centre-ID safety net: all students have centre_id — OK.")
+    except Exception as e:
+        logger.error(f"[BatchSync] Centre-ID safety net failed: {e}")
 
     # Global discovery: find any centre with ongoing batches that is not yet in DB
     _global_student_discovery("nightly")
@@ -2329,13 +2365,7 @@ def verify():
                 if _dist_m > CHECKIN_MAX_DISTANCE_M:
                     return jsonify({
                         "success": False,
-                        "error":   (
-                            f"You are too far from your centre to check in "
-                            f"({int(_dist_m)} m away, limit is {CHECKIN_MAX_DISTANCE_M} m). "
-                            "Please move closer and try again."
-                        ),
-                        "distance_m": int(_dist_m),
-                        "limit_m":    CHECKIN_MAX_DISTANCE_M,
+                        "error":   "You are far away from your centre. Please go to your centre to check in.",
                     }), 403
             else:
                 # Centre GPS not yet populated — log and allow (fail open)

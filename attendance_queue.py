@@ -2186,31 +2186,47 @@ class AttendanceQueue:
         Embeddings are already stored in face_embeddings by _process_record; this only
         updates student_cache metadata.
         """
+        import json as _json
         now = datetime.now().isoformat()
+        _scope_cid = scope_key.split(":", 1)[1] if scope_key.startswith("C:") else ""
         with self._db() as conn:
             for s in students:
                 meta_json = s.get("meta_json", "{}")
+                try:
+                    _meta = _json.loads(meta_json or "{}")
+                except Exception:
+                    _meta = {}
+                _cid = s.get("centre_id") or _meta.get("centre_id") or _scope_cid
                 if self._is_postgres:
                     conn.execute(self._q("""
                         INSERT INTO student_cache
-                            (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, centre_id, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(student_id, scope_key) DO UPDATE
                             SET name=excluded.name,
                                 student_number=excluded.student_number,
                                 has_embedding=excluded.has_embedding,
                                 batch_id=excluded.batch_id,
                                 meta_json=excluded.meta_json,
+                                centre_id=CASE WHEN excluded.centre_id != '' THEN excluded.centre_id ELSE student_cache.centre_id END,
                                 updated_at=excluded.updated_at
                     """), (s["id"], scope_key, s.get("name", ""), s.get("student_number", ""),
-                           True, batch_id, meta_json, now))
+                           True, batch_id, meta_json, _cid, now))
                 else:
                     conn.execute(self._q("""
-                        INSERT OR REPLACE INTO student_cache
-                            (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO student_cache
+                            (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, centre_id, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(student_id, scope_key) DO UPDATE
+                            SET name=excluded.name,
+                                student_number=excluded.student_number,
+                                has_embedding=excluded.has_embedding,
+                                batch_id=excluded.batch_id,
+                                meta_json=excluded.meta_json,
+                                centre_id=CASE WHEN excluded.centre_id != '' THEN excluded.centre_id ELSE student_cache.centre_id END,
+                                updated_at=excluded.updated_at
                     """), (s["id"], scope_key, s.get("name", ""), s.get("student_number", ""),
-                           True, batch_id, meta_json, now))
+                           True, batch_id, meta_json, _cid, now))
         logger.info(f"Upserted {len(students)} student(s) for batch {batch_id} in scope '{scope_key}'.")
 
     def save_no_photo_students(self, scope_key: str, students: list) -> None:
@@ -2222,15 +2238,23 @@ class AttendanceQueue:
         """
         if not students:
             return
+        import json as _json
         now = datetime.now().isoformat()
+        _scope_cid = scope_key.split(":", 1)[1] if scope_key.startswith("C:") else ""
         with self._db() as conn:
             for s in students:
+                meta_json = s.get("meta_json", "{}")
+                try:
+                    _meta = _json.loads(meta_json or "{}")
+                except Exception:
+                    _meta = {}
+                _cid = s.get("centre_id") or _meta.get("centre_id") or _scope_cid
                 conn.execute(self._q("""
-                    INSERT INTO student_cache (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO student_cache (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, centre_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(student_id, scope_key) DO NOTHING
                 """), (s["id"], scope_key, s.get("name", ""), s.get("student_number", ""),
-                       False, s.get("batch_id", ""), s.get("meta_json", "{}"), now))
+                       False, s.get("batch_id", ""), meta_json, _cid, now))
         logger.info(f"Stored {len(students)} no-photo students for scope '{scope_key}'.")
 
     def is_scope_fully_catalogued(self, scope_key: str) -> bool:
@@ -2483,15 +2507,37 @@ class AttendanceQueue:
         return (None, None)
 
     def get_unsynced_centre_ids(self, centre_ids: list) -> list:
-        """Return subset of centre_ids that have no zone_id in centre_meta yet."""
+        """Return subset of centre_ids that have no zone_id OR are missing GPS coordinates."""
         if not centre_ids:
             return []
         with self._db() as conn:
             rows = conn.execute(
-                self._q("SELECT centre_id FROM centre_meta WHERE zone_id != ''")
+                self._q(
+                    "SELECT centre_id FROM centre_meta "
+                    "WHERE zone_id != '' AND lat IS NOT NULL AND lng IS NOT NULL"
+                )
             ).fetchall()
         synced = {r["centre_id"] for r in rows}
         return [c for c in centre_ids if c not in synced]
+
+    def get_students_missing_centre_id(self) -> list:
+        """Return distinct student_ids where centre_id is empty."""
+        with self._db() as conn:
+            rows = conn.execute(
+                self._q("SELECT DISTINCT student_id FROM student_cache WHERE centre_id = ''")
+            ).fetchall()
+        return [r["student_id"] for r in rows]
+
+    def get_centres_missing_gps(self) -> list:
+        """Return centre_ids in centre_meta where lat or lng is NULL."""
+        with self._db() as conn:
+            rows = conn.execute(
+                self._q(
+                    "SELECT centre_id FROM centre_meta "
+                    "WHERE lat IS NULL OR lng IS NULL"
+                )
+            ).fetchall()
+        return [r["centre_id"] for r in rows]
 
     def get_ongoing_centre_ids(self) -> list:
         """
@@ -2556,16 +2602,24 @@ class AttendanceQueue:
 
     def upsert_student_in_scope(self, scope_key: str, student: dict) -> None:
         """Add or update a single student row in student_cache for the given scope key."""
+        import json as _json
         now = datetime.now().isoformat()
+        _scope_cid = scope_key.split(":", 1)[1] if scope_key.startswith("C:") else ""
+        try:
+            _meta = _json.loads(student.get("meta_json") or "{}")
+        except Exception:
+            _meta = {}
+        _cid = student.get("centre_id") or _meta.get("centre_id") or _scope_cid
         with self._db() as conn:
             conn.execute(self._q("""
-                INSERT INTO student_cache (student_id, scope_key, name, student_number, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO student_cache (student_id, scope_key, name, student_number, centre_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(student_id, scope_key) DO UPDATE
                     SET name=excluded.name,
                         student_number=excluded.student_number,
+                        centre_id=CASE WHEN excluded.centre_id != '' THEN excluded.centre_id ELSE student_cache.centre_id END,
                         updated_at=excluded.updated_at
-            """), (student["id"], scope_key, student.get("name", ""), student.get("student_number", ""), now))
+            """), (student["id"], scope_key, student.get("name", ""), student.get("student_number", ""), _cid, now))
         logger.debug(f"Upserted student {student['id']} in scope '{scope_key}'.")
 
     def update_student_name_everywhere(self, student_id: str, name: str, student_number: str = "") -> int:
