@@ -502,13 +502,36 @@ function renderBatchesResult(rows) {
 // ─────────────────────────────────────────────────────────────────────────────
 function renderCentresTab() {
   document.getElementById('content').innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:10px">
       <div id="cen-stats" class="stats" style="flex:1;display:none"></div>
-      <button class="btn-search" style="margin-left:12px;flex-shrink:0" onclick="loadCentres()">↻ Refresh</button>
+      <div style="display:flex;gap:8px;flex-shrink:0">
+        <button class="btn-search" onclick="syncCentreGPS()" id="btn-sync-gps" style="background:#0ea5e9">⟳ Sync GPS</button>
+        <button class="btn-search" onclick="loadCentres()">↻ Refresh</button>
+      </div>
     </div>
+    <div id="cen-sync-msg" style="display:none;margin-bottom:12px"></div>
     <div id="cen-result"><div style="text-align:center;padding:48px;color:#94a3b8">Loading…</div></div>
   `;
   loadCentres();
+}
+
+async function syncCentreGPS() {
+  const btn = document.getElementById('btn-sync-gps');
+  const msg = document.getElementById('cen-sync-msg');
+  btn.disabled = true; btn.textContent = '⟳ Syncing…';
+  msg.style.display = 'none';
+  try {
+    const d = await api('/sync-centre-gps', { method: 'POST' });
+    if (!d) return;
+    msg.style.cssText = 'display:block;padding:10px 14px;border-radius:8px;font-size:13px;font-weight:600;background:#dcfce7;color:#15803d';
+    msg.textContent = d.message || 'Done.';
+    loadCentres();
+  } catch(e) {
+    msg.style.cssText = 'display:block;padding:10px 14px;border-radius:8px;font-size:13px;background:#fee2e2;color:#b91c1c';
+    msg.textContent = 'Sync failed: ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '⟳ Sync GPS';
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -616,16 +639,21 @@ function renderCentresResult(rows) {
       <div class="card-head"><h3>Centre Overview</h3><small>${rows.length} centres</small></div>
       <div class="tscroll"><table>
         <thead><tr>
-          <th>Centre ID(s)</th><th>Zone</th>
+          <th>Centre ID(s)</th><th>Zone</th><th>GPS</th>
           <th>Active Batches</th><th>Total Batches</th>
           <th>Students</th><th>With Photo</th><th>Coverage</th><th>Scope Key</th>
         </tr></thead>
         <tbody>${rows.map(r => {
           const total = r.total_students||0, emb = r.with_embeddings||0;
           const ids = (r.centre_ids||[]).join(', ') || '—';
+          const hasGps = r.lat != null && r.lng != null;
+          const gpsBadge = hasGps
+            ? `<span title="${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}" style="cursor:default;color:#16a34a;font-weight:700">✓</span>`
+            : `<span style="color:#94a3b8;font-size:11px">—</span>`;
           return `<tr>
             <td class="mono" style="font-weight:600">${esc(ids)}</td>
             <td>${esc(r.zone_name||'—')}</td>
+            <td style="text-align:center">${gpsBadge}</td>
             <td style="text-align:center"><span class="badge bg-green">${r.active_batches||0}</span></td>
             <td style="text-align:center;color:#64748b">${r.batch_count||0}</td>
             <td style="text-align:center;font-weight:600">${total}</td>

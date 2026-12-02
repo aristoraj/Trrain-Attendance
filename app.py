@@ -4536,15 +4536,93 @@ def admin_centres():
             row = dict(r)
             centre_ids, _ = _parse_scope_key(row["scope_key"])
             row["centre_ids"] = centre_ids or []
-            zone_name = ""
+            zone_name = ""; lat = None; lng = None; centre_name = ""
             if centre_ids:
                 cm = conn.execute(att_queue._q(
-                    "SELECT zone_name FROM centre_meta WHERE centre_id = ?"
+                    "SELECT zone_name, lat, lng, centre_name FROM centre_meta WHERE centre_id = ?"
                 ), [centre_ids[0]]).fetchone()
-                zone_name = (cm["zone_name"] if cm else "") or ""
-            row["zone_name"] = zone_name
+                if cm:
+                    zone_name    = cm["zone_name"]    or ""
+                    lat          = cm["lat"]
+                    lng          = cm["lng"]
+                    centre_name  = cm["centre_name"]  or ""
+            row["zone_name"]    = zone_name
+            row["lat"]          = lat
+            row["lng"]          = lng
+            row["centre_name"]  = centre_name
             result.append(row)
     return jsonify(result)
+
+
+@app.route("/api/admin/sync-centre-gps", methods=["POST"])
+def admin_sync_centre_gps():
+    """Force-fetch GPS coords from Zoho for every centre in centre_meta."""
+    err = _admin_auth()
+    if err: return err
+
+    from config import FIELD_CENTRE_LATITUDE, FIELD_CENTRE_LONGITUDE, FIELD_CENTRE_ZONE, FIELD_CENTRE_NAME
+    from zoho_api import ZOHO_CENTRES_REPORT
+
+    with att_queue._db() as conn:
+        rows = conn.execute(att_queue._q(
+            "SELECT DISTINCT centre_id FROM centre_meta"
+        )).fetchall()
+    all_ids = [r["centre_id"] for r in rows]
+
+    if not all_ids:
+        return jsonify({"success": True, "message": "No centres in DB yet — load batches first.", "updated": 0, "with_gps": 0})
+
+    url_base = f"{zoho._base_url}/report/{ZOHO_CENTRES_REPORT}"
+    zones_map = zoho._fetch_zones_map(env="")
+    updated = 0; skipped = 0; with_gps = 0
+
+    for cid in all_ids:
+        rec = {}
+        for attempt_env in ["", "development"]:
+            try:
+                resp = zoho._request("get", f"{url_base}/{cid}", env=attempt_env, timeout=10)
+                if resp.status_code == 404:
+                    continue
+                resp.raise_for_status()
+                raw = resp.json().get("data", {})
+                rec = raw[0] if isinstance(raw, list) and raw else raw if isinstance(raw, dict) else {}
+                break
+            except Exception as e:
+                logger.warning(f"[SyncGPS] centre {cid} env='{attempt_env}': {e}")
+        if not rec:
+            skipped += 1
+            continue
+
+        try:
+            _lat = rec.get(FIELD_CENTRE_LATITUDE)
+            _lng = rec.get(FIELD_CENTRE_LONGITUDE)
+            _lat = float(_lat) if _lat not in (None, "") else None
+            _lng = float(_lng) if _lng not in (None, "") else None
+        except (TypeError, ValueError):
+            _lat = _lng = None
+
+        zone_raw  = rec.get(FIELD_CENTRE_ZONE, "")
+        zone_name = zone_raw.strip() if isinstance(zone_raw, str) else (
+            str(zone_raw.get("display_value") or "") if isinstance(zone_raw, dict) else "")
+        zone_id   = (zones_map or {}).get(zone_name, "")
+        cname_raw = rec.get(FIELD_CENTRE_NAME, "")
+        cname     = cname_raw.strip() if isinstance(cname_raw, str) else (
+            str(cname_raw.get("display_value") or "") if isinstance(cname_raw, dict) else "")
+
+        att_queue.upsert_centre_meta(cid, zone_id or "", zone_name, centre_name=cname, lat=_lat, lng=_lng)
+        updated += 1
+        if _lat is not None and _lng is not None:
+            with_gps += 1
+        logger.info(f"[SyncGPS] centre {cid} → gps=({_lat},{_lng}) zone='{zone_name}' name='{cname}'")
+
+    return jsonify({
+        "success": True,
+        "total":    len(all_ids),
+        "updated":  updated,
+        "skipped":  skipped,
+        "with_gps": with_gps,
+        "message":  f"Synced {updated}/{len(all_ids)} centres — {with_gps} now have GPS coords.",
+    })
 
 
 @app.route("/api/admin/stats")
