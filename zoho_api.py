@@ -1625,15 +1625,14 @@ class ZohoCreatorAPI:
             except (TypeError, ValueError):
                 _lat, _lng = None, None
             zone_id = zones_map.get(zone_name, "")
-            if zone_id:
-                self._embedding_cache.upsert_centre_meta(cid, zone_id, zone_name, lat=_lat, lng=_lng)
-                resolved += 1
-                logger.info(f"sync_centres_meta: centre {cid} → zone='{zone_name}' id={zone_id} gps=({_lat},{_lng})")
-            else:
+            if not zone_id:
                 logger.warning(
                     f"sync_centres_meta: centre {cid} zone '{zone_name}' not in zones_map "
-                    f"(available: {list(zones_map.keys())})"
+                    f"(available: {list(zones_map.keys())}) — persisting GPS without zone_id"
                 )
+            self._embedding_cache.upsert_centre_meta(cid, zone_id, zone_name, lat=_lat, lng=_lng)
+            resolved += 1
+            logger.info(f"sync_centres_meta: centre {cid} → zone='{zone_name}' id={zone_id} gps=({_lat},{_lng})")
 
         logger.info(f"sync_centres_meta: resolved {resolved}/{len(pending)} centre(s)")
 

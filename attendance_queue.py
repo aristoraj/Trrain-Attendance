@@ -297,14 +297,25 @@ class AttendanceQueue:
         # Backfill centre_id from meta_json for rows that were written before
         # the dedicated column existed (safe to run repeatedly — skips rows
         # that already have a value).
+        # Wrapped in try/except: PostgreSQL's ::jsonb cast raises if any row
+        # with centre_id='' contains non-JSON in meta_json (e.g. empty string).
         if self._is_postgres:
-            conn.execute("""
-                UPDATE student_cache
-                   SET centre_id = meta_json::jsonb->>'centre_id'
-                 WHERE centre_id = ''
-                   AND meta_json::jsonb->>'centre_id' IS NOT NULL
-                   AND meta_json::jsonb->>'centre_id' != ''
-            """)
+            conn.execute("SAVEPOINT backfill_cid_meta")
+            try:
+                conn.execute("""
+                    UPDATE student_cache
+                       SET centre_id = meta_json::jsonb->>'centre_id'
+                     WHERE centre_id = ''
+                       AND meta_json::jsonb->>'centre_id' IS NOT NULL
+                       AND meta_json::jsonb->>'centre_id' != ''
+                """)
+                if self._is_postgres:
+                    conn.execute("RELEASE SAVEPOINT backfill_cid_meta")
+            except Exception as _e:
+                if self._is_postgres:
+                    conn.execute("ROLLBACK TO SAVEPOINT backfill_cid_meta")
+                    conn.execute("RELEASE SAVEPOINT backfill_cid_meta")
+                logger.warning(f"centre_id meta_json backfill skipped (invalid JSON rows): {_e}")
         else:
             conn.execute("""
                 UPDATE student_cache
