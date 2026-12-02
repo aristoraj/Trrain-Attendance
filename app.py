@@ -57,7 +57,9 @@ from config import (
     ZOHO_USER_MGMT_REPORT, FIELD_USER_MGMT_EMAIL, FIELD_USER_FACE_FEATURE,
     CHECKIN_CUTOFF_TIME, ENABLE_LIVE_PHOTO_PATCH,
     VERIFIED_EMBEDDING_MIN_CONFIDENCE,
+    CHECKIN_MAX_DISTANCE_M,
 )
+from attendance_queue import AttendanceQueue, haversine_metres
 from face_utils import (
     FaceCache, decode_base64_image,
     encode_face_with_bbox, find_best_match, embedding_to_json, json_to_embedding,
@@ -65,7 +67,6 @@ from face_utils import (
 from liveness_utils import check_liveness, LIVENESS_THRESHOLD
 from aws_rekognition import check_face_quality as aws_check_face_quality
 from zoho_api import ZohoCreatorAPI
-from attendance_queue import AttendanceQueue
 
 # ─── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -273,6 +274,7 @@ def _restore_face_caches_from_db() -> None:
                         "id":             s["id"],
                         "name":           s["name"],
                         "student_number": s["student_number"],
+                        "centre_id":      s.get("centre_id", ""),
                         "encodings":      encodings,
                     })
             if students:
@@ -361,6 +363,7 @@ def _load_students_bg(centers: list = None, env: str = "", fresh_load: bool = Fa
                             "id":             s["id"],
                             "name":           s["name"],
                             "student_number": s["student_number"],
+                            "centre_id":      s.get("centre_id", ""),
                             "encodings":      encodings,
                         })
                 db_students = decoded if decoded else None
@@ -2304,6 +2307,43 @@ def verify():
                 _pending_captures[best_match["id"]] = (_buf.getvalue(), _now_ts)
         except Exception as _cap_err:
             logger.warning(f"Checkout photo capture skipped: {_cap_err}")
+
+        # ── Distance gate (F1) ───────────────────────────────────────────────────
+        # Read device GPS sent in the request (optional — if absent, fail open).
+        try:
+            _dev_lat = float(data["lat"]) if data.get("lat") is not None else None
+            _dev_lng = float(data["lng"]) if data.get("lng") is not None else None
+        except (TypeError, ValueError):
+            _dev_lat, _dev_lng = None, None
+
+        if _dev_lat is not None and _dev_lng is not None:
+            _student_cid = best_match.get("centre_id", "")
+            _centre_lat, _centre_lng = att_queue.get_coords_for_centre(_student_cid) if _student_cid else (None, None)
+
+            if _centre_lat is not None and _centre_lng is not None:
+                _dist_m = haversine_metres(_dev_lat, _dev_lng, _centre_lat, _centre_lng)
+                logger.info(
+                    f"[GPS] {best_match['name']}: {_dist_m:.0f} m from centre "
+                    f"(limit {CHECKIN_MAX_DISTANCE_M} m, centre_id={_student_cid})"
+                )
+                if _dist_m > CHECKIN_MAX_DISTANCE_M:
+                    return jsonify({
+                        "success": False,
+                        "error":   (
+                            f"You are too far from your centre to check in "
+                            f"({int(_dist_m)} m away, limit is {CHECKIN_MAX_DISTANCE_M} m). "
+                            "Please move closer and try again."
+                        ),
+                        "distance_m": int(_dist_m),
+                        "limit_m":    CHECKIN_MAX_DISTANCE_M,
+                    }), 403
+            else:
+                # Centre GPS not yet populated — log and allow (fail open)
+                logger.warning(
+                    f"[GPS] Centre coords not available for centre_id={_student_cid!r} "
+                    f"— skipping distance check for {best_match['name']}"
+                )
+        # ─────────────────────────────────────────────────────────────────────────
 
         # Check-in/out status so frontend can route correctly
         _today_str      = datetime.now(_IST).strftime("%d-%b-%Y")

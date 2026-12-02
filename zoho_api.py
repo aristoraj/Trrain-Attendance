@@ -19,7 +19,8 @@ from config import (
     ZOHO_BATCHES_REPORT, FIELD_BATCH_STATUS, FIELD_BATCH_CENTER, FIELD_STUDENT_BATCH,
     FIELD_BATCH_DISPLAY, FIELD_BATCH_START_DATE, FIELD_BATCH_END_DATE,
     ZOHO_CENTRES_REPORT, FIELD_CENTRE_LOGIN_EMAIL, FIELD_CENTRE_NAME,
-    FIELD_CENTRE_ZONE, ZOHO_ZONES_REPORT, FIELD_ZONE_NAME,
+    FIELD_CENTRE_ZONE, FIELD_CENTRE_LATITUDE, FIELD_CENTRE_LONGITUDE,
+    ZOHO_ZONES_REPORT, FIELD_ZONE_NAME,
     FIELD_STUDENT_ID, FIELD_STUDENT_NUMBER, FIELD_STUDENT_NAME,
     FIELD_STUDENT_PHOTO, FIELD_STUDENT_EMBEDDING,
     FIELD_STUDENT_CENTER,
@@ -169,15 +170,30 @@ class ZohoCreatorAPI:
                     zone_name = zone_raw.strip() if isinstance(zone_raw, str) else (
                         str(zone_raw.get("display_value") or "") if isinstance(zone_raw, dict) else ""
                     )
-                    centre_data[str(rec_id)] = zone_name
+                    # Read GPS coordinates
+                    try:
+                        _lat = rec.get(FIELD_CENTRE_LATITUDE)
+                        _lng = rec.get(FIELD_CENTRE_LONGITUDE)
+                        _lat = float(_lat) if _lat is not None and _lat != "" else None
+                        _lng = float(_lng) if _lng is not None and _lng != "" else None
+                    except (TypeError, ValueError):
+                        _lat, _lng = None, None
+                    _cname_raw = rec.get(FIELD_CENTRE_NAME) or ""
+                    _cname = _cname_raw if isinstance(_cname_raw, str) else (
+                        _cname_raw.get("display_value") or "" if isinstance(_cname_raw, dict) else ""
+                    )
+                    centre_data[str(rec_id)] = (zone_name, _lat, _lng, _cname)
 
             # Resolve zone names → IDs in one zones fetch (only if needed)
             if centre_data and self._embedding_cache:
-                zones_map = self._fetch_zones_map(env=env) if any(centre_data.values()) else {}
-                for cid, zone_name in centre_data.items():
+                zones_map = self._fetch_zones_map(env=env) if any(v[0] for v in centre_data.values()) else {}
+                for cid, (zone_name, _lat, _lng, _cname) in centre_data.items():
                     zone_id = zones_map.get(zone_name, "")
                     try:
-                        self._embedding_cache.upsert_centre_meta(cid, zone_id, zone_name)
+                        self._embedding_cache.upsert_centre_meta(
+                            cid, zone_id, zone_name,
+                            centre_name=_cname, lat=_lat, lng=_lng,
+                        )
                     except Exception as _ze:
                         logger.warning(f"get_user_centers: could not save centre_meta for {cid}: {_ze}")
 

@@ -36,6 +36,21 @@ MAX_ATTEMPTS = 5
 
 from config import ENABLE_LIVE_PHOTO_PATCH
 WORKER_POLL_INTERVAL = 2
+
+
+# ── GPS helpers ───────────────────────────────────────────────────────────────
+
+import math as _math
+
+def haversine_metres(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Return the great-circle distance in metres between two GPS points."""
+    R = 6_371_000  # Earth radius in metres
+    phi1, phi2 = _math.radians(lat1), _math.radians(lat2)
+    dphi       = _math.radians(lat2 - lat1)
+    dlambda    = _math.radians(lon2 - lon1)
+    a = (_math.sin(dphi / 2) ** 2
+         + _math.cos(phi1) * _math.cos(phi2) * _math.sin(dlambda / 2) ** 2)
+    return R * 2 * _math.atan2(_math.sqrt(a), _math.sqrt(1 - a))
 FAILED_RESURRECTION_INTERVAL = 600   # seconds between auto-retry sweeps of FAILED records
 
 
@@ -250,11 +265,13 @@ class AttendanceQueue:
             "CREATE INDEX IF NOT EXISTS idx_sc_scope "
             "ON student_cache(scope_key)"
         )
-        # Migrate existing rows to add has_embedding, batch_id, and meta_json columns
+        # Migrate existing rows to add columns introduced over time
         for col, definition in [
-            ("has_embedding", "BOOLEAN NOT NULL DEFAULT FALSE"),
-            ("batch_id",      "TEXT    NOT NULL DEFAULT ''"),
-            ("meta_json",     "TEXT    NOT NULL DEFAULT '{}'"),
+            ("has_embedding",  "BOOLEAN NOT NULL DEFAULT FALSE"),
+            ("batch_id",       "TEXT    NOT NULL DEFAULT ''"),
+            ("meta_json",      "TEXT    NOT NULL DEFAULT '{}'"),
+            ("centre_id",      "TEXT    NOT NULL DEFAULT ''"),
+            ("trainee_status", "TEXT    NOT NULL DEFAULT ''"),
         ]:
             if self._is_postgres:
                 conn.execute(f"SAVEPOINT add_{col}")
@@ -273,17 +290,62 @@ class AttendanceQueue:
             "CREATE INDEX IF NOT EXISTS idx_sc_batch "
             "ON student_cache(batch_id, scope_key)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sc_centre "
+            "ON student_cache(centre_id)"
+        )
+        # Backfill centre_id from meta_json for rows that were written before
+        # the dedicated column existed (safe to run repeatedly — skips rows
+        # that already have a value).
+        if self._is_postgres:
+            conn.execute("""
+                UPDATE student_cache
+                   SET centre_id = meta_json::jsonb->>'centre_id'
+                 WHERE centre_id = ''
+                   AND meta_json::jsonb->>'centre_id' IS NOT NULL
+                   AND meta_json::jsonb->>'centre_id' != ''
+            """)
+        else:
+            conn.execute("""
+                UPDATE student_cache
+                   SET centre_id = json_extract(meta_json, '$.centre_id')
+                 WHERE centre_id = ''
+                   AND json_extract(meta_json, '$.centre_id') IS NOT NULL
+                   AND json_extract(meta_json, '$.centre_id') != ''
+            """)
 
     def _create_centre_meta_table(self, conn):
-        """Store zone IDs per centre so attendance records can include Zone lookup."""
+        """Store zone and GPS data per centre."""
         conn.execute("""
             CREATE TABLE IF NOT EXISTS centre_meta (
-                centre_id  TEXT PRIMARY KEY,
-                zone_id    TEXT NOT NULL DEFAULT '',
-                zone_name  TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL
+                centre_id   TEXT PRIMARY KEY,
+                centre_name TEXT NOT NULL DEFAULT '',
+                zone_id     TEXT NOT NULL DEFAULT '',
+                zone_name   TEXT NOT NULL DEFAULT '',
+                lat         REAL,
+                lng         REAL,
+                updated_at  TEXT NOT NULL
             )
         """)
+        # Migrate: add columns that may be absent on existing databases
+        for _col, _defn in [
+            ("centre_name", "TEXT NOT NULL DEFAULT ''"),
+            ("lat",         "REAL"),
+            ("lng",         "REAL"),
+        ]:
+            if self._is_postgres:
+                conn.execute(f"SAVEPOINT add_cm_{_col}")
+                try:
+                    conn.execute(f"ALTER TABLE centre_meta ADD COLUMN {_col} {_defn}")
+                    conn.execute(f"RELEASE SAVEPOINT add_cm_{_col}")
+                except Exception:
+                    conn.execute(f"ROLLBACK TO SAVEPOINT add_cm_{_col}")
+                    conn.execute(f"RELEASE SAVEPOINT add_cm_{_col}")
+            else:
+                try:
+                    conn.execute(f"ALTER TABLE centre_meta ADD COLUMN {_col} {_defn}")
+                except Exception:
+                    pass
 
     def _create_webhook_sync_log_table(self, conn):
         """
@@ -2193,7 +2255,7 @@ class AttendanceQueue:
         with self._db() as conn:
             rows = conn.execute(
                 self._q(
-                    "SELECT sc.student_id, sc.name, sc.student_number "
+                    "SELECT sc.student_id, sc.name, sc.student_number, sc.centre_id "
                     "FROM student_cache sc "
                     "LEFT JOIN batch_status bs "
                     "  ON bs.batch_id = sc.batch_id AND bs.scope_key = sc.scope_key "
@@ -2218,6 +2280,7 @@ class AttendanceQueue:
                 "id":             sid,
                 "name":           row["name"],
                 "student_number": row["student_number"],
+                "centre_id":      row["centre_id"] or "",
                 "raw_embeddings": valid_embs,
             })
         return result if result else None
@@ -2298,24 +2361,44 @@ class AttendanceQueue:
 
     # ── Centre meta (zone IDs for attendance form) ────────────────────────────
 
-    def upsert_centre_meta(self, centre_id: str, zone_id: str, zone_name: str) -> None:
-        """Persist zone data for a centre so attendance posting can include Zone lookup."""
+    def upsert_centre_meta(
+        self,
+        centre_id: str,
+        zone_id: str,
+        zone_name: str,
+        centre_name: str = "",
+        lat: float = None,
+        lng: float = None,
+    ) -> None:
+        """Persist zone and GPS data for a centre."""
         now = datetime.now().isoformat()
         with self._db() as conn:
             if self._is_postgres:
                 conn.execute(self._q("""
-                    INSERT INTO centre_meta (centre_id, zone_id, zone_name, updated_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO centre_meta
+                        (centre_id, centre_name, zone_id, zone_name, lat, lng, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(centre_id) DO UPDATE
-                        SET zone_id=excluded.zone_id,
-                            zone_name=excluded.zone_name,
-                            updated_at=excluded.updated_at
-                """), (centre_id, zone_id, zone_name, now))
+                        SET centre_name = COALESCE(NULLIF(excluded.centre_name, ''), centre_meta.centre_name),
+                            zone_id     = COALESCE(NULLIF(excluded.zone_id,     ''), centre_meta.zone_id),
+                            zone_name   = COALESCE(NULLIF(excluded.zone_name,   ''), centre_meta.zone_name),
+                            lat         = COALESCE(excluded.lat, centre_meta.lat),
+                            lng         = COALESCE(excluded.lng, centre_meta.lng),
+                            updated_at  = excluded.updated_at
+                """), (centre_id, centre_name, zone_id, zone_name, lat, lng, now))
             else:
                 conn.execute(self._q("""
-                    INSERT OR REPLACE INTO centre_meta (centre_id, zone_id, zone_name, updated_at)
-                    VALUES (?, ?, ?, ?)
-                """), (centre_id, zone_id, zone_name, now))
+                    INSERT INTO centre_meta
+                        (centre_id, centre_name, zone_id, zone_name, lat, lng, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(centre_id) DO UPDATE
+                        SET centre_name = COALESCE(NULLIF(excluded.centre_name, ''), centre_meta.centre_name),
+                            zone_id     = COALESCE(NULLIF(excluded.zone_id,     ''), centre_meta.zone_id),
+                            zone_name   = COALESCE(NULLIF(excluded.zone_name,   ''), centre_meta.zone_name),
+                            lat         = COALESCE(excluded.lat, centre_meta.lat),
+                            lng         = COALESCE(excluded.lng, centre_meta.lng),
+                            updated_at  = excluded.updated_at
+                """), (centre_id, centre_name, zone_id, zone_name, lat, lng, now))
 
     def get_zone_for_centre(self, centre_id: str) -> tuple:
         """Return (zone_id, zone_name) for a centre, or ('', '') if not cached."""
@@ -2329,6 +2412,19 @@ class AttendanceQueue:
         if row:
             return (row["zone_id"] or "", row["zone_name"] or "")
         return ("", "")
+
+    def get_coords_for_centre(self, centre_id: str):
+        """Return (lat, lng) for a centre, or (None, None) if not stored."""
+        if not centre_id:
+            return (None, None)
+        with self._db() as conn:
+            row = conn.execute(
+                self._q("SELECT lat, lng FROM centre_meta WHERE centre_id=?"),
+                (centre_id,)
+            ).fetchone()
+        if row:
+            return (row["lat"], row["lng"])
+        return (None, None)
 
     def get_unsynced_centre_ids(self, centre_ids: list) -> list:
         """Return subset of centre_ids that have no zone_id in centre_meta yet."""

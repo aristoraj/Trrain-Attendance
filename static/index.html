@@ -1837,6 +1837,8 @@ async function captureAndVerify(cachedImage = null, livenessSessionId = null) {
 
   try {
     const body = { image: imageData, blink_verified: true, device_session_id: DEVICE_SESSION_ID };
+    if (_gpsState.lat !== null) body.lat = _gpsState.lat;
+    if (_gpsState.lng !== null) body.lng = _gpsState.lng;
     if (livenessSessionId) body.liveness_session_id = livenessSessionId;
     if (_SDK_MODE)       body.scope_key = _SCOPE_KEY;
     // Always send the email: the server uses it to tell "no ongoing batches"
