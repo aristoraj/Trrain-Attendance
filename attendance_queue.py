@@ -313,6 +313,23 @@ class AttendanceQueue:
                    AND json_extract(meta_json, '$.centre_id') IS NOT NULL
                    AND json_extract(meta_json, '$.centre_id') != ''
             """)
+        # Backfill centre_id from scope_key (format "C:<centre_id>") for rows
+        # where meta_json also had no centre_id.  Runs on every startup and is
+        # a no-op once all rows are populated (WHERE centre_id = '').
+        if self._is_postgres:
+            conn.execute("""
+                UPDATE student_cache
+                   SET centre_id = SUBSTRING(scope_key FROM 3)
+                 WHERE centre_id = ''
+                   AND scope_key LIKE 'C:%'
+            """)
+        else:
+            conn.execute("""
+                UPDATE student_cache
+                   SET centre_id = SUBSTR(scope_key, 3)
+                 WHERE centre_id = ''
+                   AND scope_key LIKE 'C:%'
+            """)
 
     def _create_centre_meta_table(self, conn):
         """Store zone and GPS data per centre."""
@@ -1593,6 +1610,9 @@ class AttendanceQueue:
                 try: _meta = _json.loads(s.get("meta_json") or "{}")
                 except Exception: pass
                 _cid = s.get("centre_id") or _meta.get("centre_id") or ""
+                # Derive centre_id from scope_key (C:<centre_id>) when not in student data
+                if not _cid and scope_key.startswith("C:"):
+                    _cid = scope_key.split(":", 1)[1]
                 conn.execute(self._q("""
                     INSERT INTO student_cache (student_id, scope_key, name, student_number, has_embedding, batch_id, meta_json, centre_id, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
