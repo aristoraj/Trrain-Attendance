@@ -2257,10 +2257,11 @@ class AttendanceQueue:
         included conservatively (status unknown = don't block them).
         Returns list of dicts with raw_embeddings (JSON strings), or None if empty.
         """
+        import json as _json
         with self._db() as conn:
             rows = conn.execute(
                 self._q(
-                    "SELECT sc.student_id, sc.name, sc.student_number, sc.centre_id "
+                    "SELECT sc.student_id, sc.name, sc.student_number, sc.centre_id, sc.meta_json "
                     "FROM student_cache sc "
                     "LEFT JOIN batch_status bs "
                     "  ON bs.batch_id = sc.batch_id AND bs.scope_key = sc.scope_key "
@@ -2281,11 +2282,17 @@ class AttendanceQueue:
             ]
             if not valid_embs:
                 continue
+            cid = row["centre_id"] or ""
+            if not cid:
+                try:
+                    cid = (_json.loads(row["meta_json"] or "{}") or {}).get("centre_id", "")
+                except Exception:
+                    cid = ""
             result.append({
                 "id":             sid,
                 "name":           row["name"],
                 "student_number": row["student_number"],
-                "centre_id":      row["centre_id"] or "",
+                "centre_id":      cid,
                 "raw_embeddings": valid_embs,
             })
         return result if result else None
