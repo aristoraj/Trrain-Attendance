@@ -317,11 +317,12 @@ class AttendanceQueue:
         # where meta_json also had no centre_id.  Runs on every startup and is
         # a no-op once all rows are populated (WHERE centre_id = '').
         if self._is_postgres:
+            # Use %% to escape the LIKE wildcard — psycopg2 treats bare % as a param placeholder
             conn.execute("""
                 UPDATE student_cache
                    SET centre_id = SUBSTRING(scope_key FROM 3)
                  WHERE centre_id = ''
-                   AND scope_key LIKE 'C:%'
+                   AND scope_key LIKE 'C:%%'
             """)
         else:
             conn.execute("""
