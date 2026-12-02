@@ -4435,6 +4435,12 @@ def admin_re_encode_student(student_id):
     body = request.get_json(silent=True) or {}
     env  = _resolve_env(body.get("zoho_environment") or "")
 
+    # If resolved env is production but the student isn't found there,
+    # auto-retry with development (handles dev-service mis-config gracefully).
+    _envs_to_try = [env] if env else ["", "development"]
+    if env and env != "development":
+        _envs_to_try = [env, "development"]
+
     with att_queue._db() as conn:
         row = conn.execute(att_queue._q(
             "SELECT name, scope_key, meta_json FROM student_cache WHERE student_id = ?"
@@ -4448,18 +4454,26 @@ def admin_re_encode_student(student_id):
     except Exception: pass
     centre_id = meta.get("centre_id") or ""
 
-    success, message = zoho.encode_and_save_to_creator(student_id, env=env)
+    success, message = False, ""
+    used_env = env
+    for _try_env in _envs_to_try:
+        success, message = zoho.encode_and_save_to_creator(student_id, env=_try_env)
+        if success:
+            used_env = _try_env
+            break
+        if "404" not in message:
+            break  # non-404 error — no point retrying with another env
     if not success:
         return jsonify({"success": False, "error": message}), 422
 
     # Re-fetch record and patch caches
     try:
         url    = f"{zoho._base_url}/report/{ZOHO_STUDENT_REPORT}/{student_id}"
-        resp   = zoho._request("get", url, env=env, timeout=15)
+        resp   = zoho._request("get", url, env=used_env, timeout=15)
         resp.raise_for_status()
         record = resp.json().get("data")
         if record:
-            student = zoho._process_record(record, env=env)
+            student = zoho._process_record(record, env=used_env)
             if student:
                 _inject_or_update_student_in_caches(student, centre_id=centre_id)
                 att_queue.update_student_name_everywhere(
