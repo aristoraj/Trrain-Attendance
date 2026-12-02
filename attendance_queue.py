@@ -2288,6 +2288,9 @@ class AttendanceQueue:
                     cid = (_json.loads(row["meta_json"] or "{}") or {}).get("centre_id", "")
                 except Exception:
                     cid = ""
+            # Last resort: scope_key for a centre scope is always "C:<centre_id>"
+            if not cid and scope_key.startswith("C:"):
+                cid = scope_key.split(":", 1)[1]
             result.append({
                 "id":             sid,
                 "name":           row["name"],
