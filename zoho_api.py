@@ -1610,6 +1610,7 @@ class ZohoCreatorAPI:
                     break
                 except Exception as e:
                     logger.warning(f"sync_centres_meta: failed for centre {cid} (env='{attempt_env or 'production'}'): {e}")
+                    break  # non-404 error — do not fall through to dev env with wrong data
             if not rec:
                 logger.warning(f"sync_centres_meta: centre {cid} not found in any env — skipping")
                 continue

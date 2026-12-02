@@ -4467,9 +4467,10 @@ def admin_re_encode_student(student_id):
 
     # If resolved env is production but the student isn't found there,
     # auto-retry with development (handles dev-service mis-config gracefully).
-    _envs_to_try = [env] if env else ["", "development"]
     if env and env != "development":
         _envs_to_try = [env, "development"]
+    else:
+        _envs_to_try = [env] if env else ["", "development"]
 
     with att_queue._db() as conn:
         row = conn.execute(att_queue._q(
@@ -4756,8 +4757,6 @@ def admin_sync_student_centres():
 
         # 2. Fetch only those student IDs from Zoho (batch by criteria, 50 at a time)
         mapping: dict = {}
-        batch_size = 50
-        from config import FIELD_STUDENT_CENTER
         for env in ["", "development"]:
             try:
                 partial = zoho.fetch_student_centre_map(env=env, student_ids=missing_ids)

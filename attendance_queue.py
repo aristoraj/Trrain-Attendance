@@ -51,6 +51,7 @@ def haversine_metres(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
     a = (_math.sin(dphi / 2) ** 2
          + _math.cos(phi1) * _math.cos(phi2) * _math.sin(dlambda / 2) ** 2)
     return R * 2 * _math.atan2(_math.sqrt(a), _math.sqrt(1 - a))
+
 FAILED_RESURRECTION_INTERVAL = 600   # seconds between auto-retry sweeps of FAILED records
 
 
