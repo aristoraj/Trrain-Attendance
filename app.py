@@ -2622,7 +2622,7 @@ def verify_trainer():
             import io
             _now_ts = time.time()
             from PIL import Image
-            _pil_img = Image.fromarray(image_array[..., ::-1])
+            _pil_img = Image.fromarray(image_array)
             _buf = io.BytesIO()
             _pil_img.save(_buf, format="JPEG", quality=70)
             with _captures_lock:
