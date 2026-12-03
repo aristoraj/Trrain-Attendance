@@ -2798,13 +2798,12 @@ def post_trainer_attendance():
 
         if is_checkout:
             # ── Checkout: PATCH existing record ───────────────────────────────
-            if not zoho_rec_id:
-                # Try to find the record from DB
-                existing = att_queue.get_trainer_checkin_today(trainer_id, batch_id, att_date)
-                zoho_rec_id = existing.get("zoho_record_id", "") if existing else ""
+            existing = att_queue.get_trainer_checkin_today(trainer_id, batch_id, att_date)
+            if not existing:
+                return jsonify({"success": False, "error": "No check-in record found to check out from."}), 400
 
             if not zoho_rec_id:
-                return jsonify({"success": False, "error": "No check-in record found to check out from."}), 400
+                zoho_rec_id = existing.get("zoho_record_id", "") or ""
 
             patch_payload = {
                 FIELD_CHECK_OUT:         now_time,
@@ -2815,7 +2814,17 @@ def post_trainer_attendance():
             if lng is not None:
                 patch_payload[FIELD_ATT_CHECKOUT_LNG] = round(lng, 6)
 
-            zoho_resp = zoho.patch_trainer_attendance(zoho_rec_id, patch_payload, env=env)
+            if zoho_rec_id:
+                try:
+                    zoho.patch_trainer_attendance(zoho_rec_id, patch_payload, env=env)
+                except Exception as _pe:
+                    logger.warning(f"[TrainerCheckout] Zoho PATCH failed (local checkout saved): {_pe}")
+            else:
+                logger.warning(
+                    f"[TrainerCheckout] {trainer_id} batch={batch_id} — no Zoho record ID, "
+                    "saving checkout locally only"
+                )
+
             att_queue.save_trainer_checkout(
                 trainer_id=trainer_id, batch_id=batch_id,
                 attendance_date=att_date, checkout_time=now_time,
@@ -2849,7 +2858,10 @@ def post_trainer_attendance():
             payload[FIELD_ATT_CHECKIN_LNG] = round(lng, 6)
 
         zoho_resp   = zoho.post_trainer_attendance(payload, env=env)
+        # Zoho Creator v2 returns {"code":3000,"data":{"ID":"..."}}
         new_rec_id  = (zoho_resp.get("data") or {}).get("ID", "")
+        if not new_rec_id:
+            logger.warning(f"[TrainerCheckin] Zoho POST returned no ID. Response: {zoho_resp}")
 
         att_queue.save_trainer_checkin(
             trainer_id=trainer_id, batch_id=batch_id, scope_key=scope_key,
