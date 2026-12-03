@@ -2540,7 +2540,7 @@ def verify_trainer():
                 if sk.startswith("C:") and _centre_id_set.intersection(sk[2:].split(","))
             }
 
-        _populated = {sk: tc for sk, tc in _per_centre_caches.items() if tc and not tc.is_empty()}
+        _populated = {sk: tc.get() for sk, tc in _per_centre_caches.items() if tc and tc.get()}
         if not _populated:
             return jsonify({
                 "success": False,
@@ -2550,12 +2550,17 @@ def verify_trainer():
         # ── 4. Face match across all centre caches ────────────────────────────
         from face_utils import FACE_MATCH_TOLERANCE as _FMT, FACE_MATCH_MIN_MARGIN as _FMM
         best = None
+        best_conf = 0.0
         matched_scope = None
-        for _sk, _tc in _populated.items():
-            _candidate = find_best_match(encoding, _tc)
-            if _candidate and _candidate.get("score", 0) >= _FMT:
-                if best is None or _candidate["score"] > best["score"]:
-                    best = _candidate
+        for _sk, _trainer_list in _populated.items():
+            _match, _conf = find_best_match(
+                encoding, _trainer_list,
+                tolerance=_FMT, min_margin=FACE_MATCH_MIN_MARGIN,
+            )
+            if _match is not None and _conf >= _FMT:
+                if best is None or _conf > best_conf:
+                    best = _match
+                    best_conf = _conf
                     matched_scope = _sk
         if best is None:
             return jsonify({"success": False, "error": "Trainer not recognised. Please try again."}), 200
@@ -2926,17 +2931,26 @@ def admin_sync_trainers():
             total_upserted += result.get("upserted", 0)
             total_encoded  += result.get("encoded",  0)
 
-        # Reload in-memory trainer caches from DB
+        # Reload in-memory trainer caches from DB (same format as cold-start restore)
+        import numpy as np
         with _trainer_caches_lock:
             for scope_key in att_queue.get_all_trainer_scopes():
                 rows = att_queue.load_trainers_from_db(scope_key)
-                import numpy as np
+                trainers = []
+                for r in rows:
+                    if r.get("embedding") is not None:
+                        try:
+                            arr = np.frombuffer(r["embedding"], dtype=np.float32)
+                            trainers.append({
+                                "id":        r["trainer_id"],
+                                "name":      r["name"],
+                                "centre_id": r.get("centre_id", ""),
+                                "encodings": [arr],
+                            })
+                        except Exception:
+                            pass
                 fc = FaceCache(ttl=CACHE_TTL_SECONDS)
-                fc.set([
-                    {"id": r["trainer_id"], "name": r["name"],
-                     "embedding": np.frombuffer(r["embedding"], dtype=np.float32)}
-                    for r in rows if r.get("embedding") is not None
-                ])
+                fc.set(trainers)
                 _trainer_scope_caches[scope_key] = fc
 
         return jsonify({
