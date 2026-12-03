@@ -2833,6 +2833,27 @@ def post_trainer_attendance():
             if not existing:
                 return jsonify({"success": False, "error": "No check-in record found to check out from."}), 400
 
+            # Enforce 5-minute minimum between check-in and check-out
+            try:
+                _ci_time_str = existing.get("checkin_time") or ""
+                if _ci_time_str:
+                    _ci_dt = datetime.strptime(
+                        f"{att_date} {_ci_time_str}", "%d-%b-%Y %H:%M:%S"
+                    ).replace(tzinfo=_IST)
+                    _elapsed_min = (now_ist - _ci_dt).total_seconds() / 60
+                    if _elapsed_min < 5:
+                        _remaining_min = max(1, int(5 - _elapsed_min) + 1)
+                        return jsonify({
+                            "success":           False,
+                            "too_early":         True,
+                            "status":            "too_early",
+                            "remaining_minutes": _remaining_min,
+                            "seconds_remaining": max(0, int((5 - _elapsed_min) * 60)),
+                            "error":             f"Please wait {_remaining_min} more minute(s) before checking out.",
+                        })
+            except Exception as _te:
+                logger.debug(f"[TrainerCheckout] 5-min gate parse skipped: {_te}")
+
             if not zoho_rec_id:
                 zoho_rec_id = existing.get("zoho_record_id", "") or ""
 
