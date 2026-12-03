@@ -3395,6 +3395,89 @@ def webhook_student_removed():
     })
 
 
+@app.route("/api/webhook/batch-exception-flag", methods=["POST"])
+@limiter.limit("30 per minute")
+def webhook_batch_exception_flag():
+    """
+    Called from Zoho Creator when Location_Exception_for_Attendance changes on a
+    batch record. Updates batch_status.exception_flag immediately — no need to
+    wait for the 2am sync.
+
+    Auth  : ADMIN_SECRET in X-Webhook-Secret header OR ?secret= query param
+    Env   : "environment" request header (thisapp.environment.linkname)
+
+    Body (JSON):
+        { "batch_id":        "<Zoho Creator record ID of the batch>",
+          "exception_flag":  true | false | "true" | "false" | 1 | 0 }
+
+    Deluge snippet (All_Batches form → On Edit workflow, field: Location_Exception_for_Attendance):
+
+        try
+        {
+            if(thisapp.environment.linkname == "development")
+            {
+                webhookUrl = "https://trrain-attendance-1.onrender.com/api/webhook/batch-exception-flag";
+            }
+            else
+            {
+                webhookUrl = "https://trrain-attendance.onrender.com/api/webhook/batch-exception-flag";
+            }
+            body = {"batch_id":       input.ID.toString(),
+                    "exception_flag": input.Location_Exception_for_Attendance.toString()};
+            response = invokeurl
+            [
+                url    : webhookUrl + "?secret=<ADMIN_SECRET>"
+                type   : POST
+                body   : body.toString()
+                headers: {"environment":    thisapp.environment.linkname,
+                          "Content-Type":   "application/json"}
+            ];
+        }
+        catch (e)
+        {
+            res = insert into Logs
+            [
+                Added_User = zoho.loginuser
+                Exception  = e.tostring()
+                Module     = "Face Recognition Attendance Exception Flag " + input.ID
+            ];
+        }
+    """
+    # ── Auth ──────────────────────────────────────────────────────────────────
+    secret = request.headers.get("X-Webhook-Secret", "") or request.args.get("secret", "")
+    if not _hmac.compare_digest(secret, ADMIN_SECRET):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    # ── Parse ─────────────────────────────────────────────────────────────────
+    body     = request.get_json(force=True) or {}
+    batch_id = (body.get("batch_id") or "").strip()
+    _raw     = body.get("exception_flag", False)
+
+    if not batch_id:
+        return jsonify({"error": "batch_id is required"}), 400
+
+    # Zoho sends "true"/"false" strings; normalise to int 0/1
+    if isinstance(_raw, str):
+        flag = 1 if _raw.strip().lower() in ("true", "1", "yes") else 0
+    else:
+        flag = 1 if _raw else 0
+
+    # ── Update all scope rows for this batch ──────────────────────────────────
+    rows_updated = att_queue.update_exception_flag(batch_id, flag)
+
+    logger.info(
+        f"[ExceptionFlag] batch_id='{batch_id}' → exception_flag={flag} "
+        f"({rows_updated} row(s) updated)"
+    )
+
+    return jsonify({
+        "success":      True,
+        "batch_id":     batch_id,
+        "exception_flag": bool(flag),
+        "rows_updated": rows_updated,
+    })
+
+
 # ─── SDK data-loading endpoints ───────────────────────────────────────────────
 
 @app.route("/api/config")

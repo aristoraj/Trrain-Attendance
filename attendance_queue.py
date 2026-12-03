@@ -680,6 +680,22 @@ class AttendanceQueue:
                 """), (student_id,)).fetchone()
         return bool(row and row["exception_flag"])
 
+    def update_exception_flag(self, batch_id: str, flag: int) -> int:
+        """
+        Set exception_flag for all batch_status rows with this batch_id (across all scopes).
+        Called by the Zoho Creator webhook when the field changes in real time.
+        Returns the number of rows updated.
+        """
+        now = datetime.now().isoformat()
+        with self._db() as conn:
+            cur = conn.execute(
+                self._q(
+                    "UPDATE batch_status SET exception_flag=?, updated_at=? WHERE batch_id=?"
+                ),
+                (flag, now, batch_id),
+            )
+        return cur.rowcount
+
     def update_batch_status_field(self, batch_id: str, scope_key: str, status: str) -> None:
         """Update the status column of an existing batch_status row (e.g. Ongoing → Hold)."""
         now = datetime.now().isoformat()
