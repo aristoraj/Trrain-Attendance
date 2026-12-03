@@ -2506,7 +2506,7 @@ def verify_trainer():
 
         scope_key_in = (data.get("scope_key") or "").strip() or None
         env          = _resolve_env(data.get("zoho_environment"))
-        user_email   = (data.get("user_email") or "").strip() or request.session_email
+        user_email   = request.session_email
 
         # ── 1. Decode image ───────────────────────────────────────────────────
         try:
@@ -2628,27 +2628,8 @@ def verify_trainer():
 
         today_str = datetime.now(_IST).strftime("%d-%b-%Y")
 
-        # ── 7. If multiple batches → ask frontend to show dropdown ─────────────
-        if len(batches) > 1:
-            return jsonify({
-                "success":              True,
-                "needs_batch_selection": True,
-                "trainer_id":           trainer_id,
-                "name":                 trainer_name,
-                "batches": [
-                    {"id": b["batch_id"], "name": b.get("name", b["batch_id"]), "role": b["role"]}
-                    for b in batches
-                ],
-            })
-
-        # ── 8. Single batch — check in / check out ────────────────────────────
-        batch      = batches[0]
-        batch_id   = batch["batch_id"]
-        batch_name = batch.get("name", batch_id)
-        centre_id  = batch.get("centre_id", "")
-        role       = batch.get("role", "trainer")
-
-        # Store JPEG for live-capture photo upload (mirrors student verify path)
+        # Store JPEG now — before any early return — so both single- and multi-batch
+        # paths have a pending capture ready for the photo upload in post-trainer-attendance.
         try:
             import io
             _now_ts = time.time()
@@ -2663,6 +2644,39 @@ def verify_trainer():
                 _pending_captures[trainer_id] = (_buf.getvalue(), _now_ts)
         except Exception:
             pass
+
+        # ── 7. If multiple batches → ask frontend to show dropdown ─────────────
+        if len(batches) > 1:
+            batch_entries = []
+            for b in batches:
+                _ex = att_queue.get_trainer_checkin_today(trainer_id, b["batch_id"], today_str)
+                _is_co = _ex is not None and _ex.get("checkout_time") is None
+                _already = _ex is not None and _ex.get("checkout_time") is not None
+                batch_entries.append({
+                    "id":             b["batch_id"],
+                    "name":           b.get("name", b["batch_id"]),
+                    "role":           b["role"],
+                    "centre_id":      b.get("centre_id", ""),
+                    "is_checkout":    _is_co,
+                    "already_done":   _already,
+                    "zoho_record_id": (_ex.get("zoho_record_id") or "") if _ex else "",
+                })
+            return jsonify({
+                "success":               True,
+                "needs_batch_selection": True,
+                "trainer_id":            trainer_id,
+                "name":                  trainer_name,
+                "attendance_date":       today_str,
+                "scope_key":             scope_key_in,
+                "batches":               batch_entries,
+            })
+
+        # ── 8. Single batch — check in / check out ────────────────────────────
+        batch      = batches[0]
+        batch_id   = batch["batch_id"]
+        batch_name = batch.get("name", batch_id)
+        centre_id  = batch.get("centre_id", "")
+        role       = batch.get("role", "trainer")
 
         existing = att_queue.get_trainer_checkin_today(trainer_id, batch_id, today_str)
         is_checkout  = existing is not None and existing.get("checkout_time") is None
@@ -2823,6 +2837,15 @@ def post_trainer_attendance():
             dist_m = float(data["dist_m"]) if data.get("dist_m") is not None else None
         except (TypeError, ValueError):
             lat = lng = dist_m = None
+
+        # Compute dist_m server-side when not provided by client (frontend never sends it)
+        if dist_m is None and lat is not None and lng is not None and centre_id:
+            try:
+                _clat, _clng = att_queue.get_coords_for_centre(centre_id)
+                if _clat is not None and _clng is not None:
+                    dist_m = haversine_metres(lat, lng, _clat, _clng)
+            except Exception:
+                pass
 
         now_ist      = datetime.now(_IST)
         now_time     = now_ist.strftime("%H:%M:%S")

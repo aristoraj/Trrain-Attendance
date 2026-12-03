@@ -2153,7 +2153,11 @@ function _showTrainerBatchSelect(verifyData, imageData) {
     const opt = document.createElement('option');
     opt.value       = b.id;
     opt.textContent = b.name + (b.role !== 'trainer' ? ' (' + b.role.replace('_', ' ') + ')' : '');
-    opt.dataset.role = b.role;
+    opt.dataset.role        = b.role;
+    opt.dataset.centreId    = b.centre_id      || '';
+    opt.dataset.isCheckout  = b.is_checkout     ? '1' : '0';
+    opt.dataset.alreadyDone = b.already_done    ? '1' : '0';
+    opt.dataset.zohoRecId   = b.zoho_record_id  || '';
     sel.appendChild(opt);
   });
   sel.onchange = () => { btn.disabled = !sel.value; };
@@ -2167,12 +2171,29 @@ async function confirmTrainerBatch() {
   const batchId = sel.value;
   if (!batchId || !_pendingTrainerData) return;
 
-  const selectedOpt = sel.options[sel.selectedIndex];
-  const role = selectedOpt.dataset.role || 'trainer';
+  const selectedOpt  = sel.options[sel.selectedIndex];
+  const role         = selectedOpt.dataset.role        || 'trainer';
+  const centreId     = selectedOpt.dataset.centreId    || '';
+  const isCheckout   = selectedOpt.dataset.isCheckout  === '1';
+  const alreadyDone  = selectedOpt.dataset.alreadyDone === '1';
+  const zohoRecId    = selectedOpt.dataset.zohoRecId   || '';
 
   _hideTrainerBatchSelect();
   const { verifyData, imageData } = _pendingTrainerData;
-  const enriched = { ...verifyData, batch_id: batchId, role };
+
+  if (alreadyDone) {
+    showBanner(esc(verifyData.name), 'info', null, 'Already checked in and out today for this batch.');
+    setTimeout(() => resetVerification(), 4000);
+    return;
+  }
+  const enriched = {
+    ...verifyData,
+    batch_id:        batchId,
+    role,
+    centre_id:       centreId,
+    is_checkout:     isCheckout,
+    zoho_record_id:  zohoRecId,
+  };
   await postTrainerAttendance(enriched, imageData);
 }
 
@@ -2198,7 +2219,15 @@ async function postTrainerAttendance(verifyData, imageData) {
       }),
     });
     const result = await resp.json();
-    if (!result.success) throw new Error(result.error || 'Trainer attendance could not be posted.');
+    if (!result.success) {
+      if (result.too_early) {
+        const remainMin = result.remaining_minutes || Math.ceil((result.seconds_remaining || 300) / 60);
+        showBanner(esc(verifyData.name || 'Trainer'), 'warning', null, 'Checkout available in ' + remainMin + ' min.');
+        setTimeout(() => resetVerification(), 4000);
+        return;
+      }
+      throw new Error(result.error || 'Trainer attendance could not be posted.');
+    }
 
     if (verifyData.is_checkout) {
       showBanner(esc(verifyData.name), 'success',
