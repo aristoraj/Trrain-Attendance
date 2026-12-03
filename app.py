@@ -2548,16 +2548,15 @@ def verify_trainer():
             }), 200
 
         # ── 4. Face match across all centre caches ────────────────────────────
-        from face_utils import FACE_MATCH_TOLERANCE as _FMT, FACE_MATCH_MIN_MARGIN as _FMM
         best = None
         best_conf = 0.0
         matched_scope = None
         for _sk, _trainer_list in _populated.items():
             _match, _conf = find_best_match(
                 encoding, _trainer_list,
-                tolerance=_FMT, min_margin=FACE_MATCH_MIN_MARGIN,
+                tolerance=FACE_MATCH_TOLERANCE, min_margin=FACE_MATCH_MIN_MARGIN,
             )
-            if _match is not None and _conf >= _FMT:
+            if _match is not None and _conf >= FACE_MATCH_TOLERANCE:
                 if best is None or _conf > best_conf:
                     best = _match
                     best_conf = _conf
