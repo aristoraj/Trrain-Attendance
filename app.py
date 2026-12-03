@@ -2542,10 +2542,41 @@ def verify_trainer():
 
         _populated = {sk: tc.get() for sk, tc in _per_centre_caches.items() if tc and tc.get()}
         if not _populated:
-            return jsonify({
-                "success": False,
-                "error": "No trainers enrolled for this centre. Use admin panel to sync trainers.",
-            }), 200
+            # Cache may still be loading (race on tab switch). Try DB fallback.
+            _db_loaded = 0
+            for _cid in _centre_ids:
+                _sk = f"C:{_cid}"
+                _raw = att_queue.load_trainers_from_db(_sk)
+                if not _raw:
+                    continue
+                _trainers = []
+                for _r in _raw:
+                    try:
+                        _arr = np.frombuffer(_r["embedding"], dtype=np.float32)
+                        _trainers.append({
+                            "id":        _r["trainer_id"],
+                            "name":      _r["name"],
+                            "centre_id": _r["centre_id"],
+                            "encodings": [_arr],
+                        })
+                    except Exception:
+                        pass
+                if _trainers:
+                    with _trainer_caches_lock:
+                        if _sk not in _trainer_scope_caches:
+                            _trainer_scope_caches[_sk] = FaceCache(ttl=CACHE_TTL_SECONDS)
+                        _trainer_scope_caches[_sk].set(_trainers)
+                    _populated[_sk] = _trainers
+                    _db_loaded += len(_trainers)
+            if _db_loaded:
+                logger.info(
+                    f"[verify-trainer] Cache was empty; loaded {_db_loaded} trainer(s) from DB for centres {_centre_ids}"
+                )
+            else:
+                return jsonify({
+                    "success": False,
+                    "error": "No trainers enrolled for this centre. Use admin panel to sync trainers.",
+                }), 200
 
         # ── 4. Face match across all centre caches ────────────────────────────
         best = None
