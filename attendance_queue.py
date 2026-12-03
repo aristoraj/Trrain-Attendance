@@ -682,17 +682,18 @@ class AttendanceQueue:
 
     def get_exception_flag_for_trainer(self, trainer_id: str, scope_key: str = None) -> bool:
         """
-        Return True if ANY batch for this trainer (in this scope) has the location
-        exception flag set.  Joins trainer_cache → batch_status via batch_id + scope_key.
-        Returns False (no bypass) if anything is missing.
+        Return True if ANY batch for this trainer has the location exception flag set.
+        Joins trainer_cache → batch_status on batch_id only (no scope_key join) because
+        trainer_cache uses bare "C:<id>" scope keys while batch_status may carry an env
+        prefix (e.g. "development:C:<id>") — the join on scope_key would always miss.
+        update_exception_flag already sets the flag across all scopes for a batch_id.
         """
         with self._db() as conn:
             if scope_key:
                 row = conn.execute(self._q("""
                     SELECT bs.exception_flag
                     FROM trainer_cache tc
-                    JOIN batch_status bs
-                      ON bs.batch_id = tc.batch_id AND bs.scope_key = tc.scope_key
+                    JOIN batch_status bs ON bs.batch_id = tc.batch_id
                     WHERE tc.trainer_id = ? AND tc.scope_key = ?
                       AND bs.exception_flag = 1
                     LIMIT 1
@@ -701,8 +702,7 @@ class AttendanceQueue:
                 row = conn.execute(self._q("""
                     SELECT bs.exception_flag
                     FROM trainer_cache tc
-                    JOIN batch_status bs
-                      ON bs.batch_id = tc.batch_id AND bs.scope_key = tc.scope_key
+                    JOIN batch_status bs ON bs.batch_id = tc.batch_id
                     WHERE tc.trainer_id = ?
                       AND bs.exception_flag = 1
                     LIMIT 1
