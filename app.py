@@ -2600,18 +2600,29 @@ def verify_trainer():
         scope_key_in = matched_scope  # per-centre scope key where trainer was found
 
         # ── 5. F1 GPS gate (fail open if coords missing) ──────────────────────
+        _f2_bypass = att_queue.get_exception_flag_for_trainer(trainer_id, scope_key_in)
+        if _f2_bypass:
+            logger.info(
+                f"[F2] Location exception active for {trainer_name} "
+                f"(trainer_id={trainer_id}) — GPS gate bypassed"
+            )
+
         try:
             _dev_lat = float(data["lat"]) if data.get("lat") is not None else None
             _dev_lng = float(data["lng"]) if data.get("lng") is not None else None
         except (TypeError, ValueError):
             _dev_lat, _dev_lng = None, None
 
-        if _dev_lat is not None and _dev_lng is not None:
+        if not _f2_bypass and _dev_lat is not None and _dev_lng is not None:
             _trainer_rows = att_queue.get_trainer_batches(trainer_id, scope_key_in)
             _cid = _trainer_rows[0]["centre_id"] if _trainer_rows else ""
             _clat, _clng = att_queue.get_coords_for_centre(_cid) if _cid else (None, None)
             if _clat is not None and _clng is not None:
                 _dist_m = haversine_metres(_dev_lat, _dev_lng, _clat, _clng)
+                logger.info(
+                    f"[GPS] {trainer_name}: {_dist_m:.0f} m from centre "
+                    f"(limit {CHECKIN_MAX_DISTANCE_M} m, centre_id={_cid})"
+                )
                 if _dist_m > CHECKIN_MAX_DISTANCE_M:
                     return jsonify({
                         "success": False,

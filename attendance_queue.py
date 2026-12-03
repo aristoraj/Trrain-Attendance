@@ -680,6 +680,35 @@ class AttendanceQueue:
                 """), (student_id,)).fetchone()
         return bool(row and row["exception_flag"])
 
+    def get_exception_flag_for_trainer(self, trainer_id: str, scope_key: str = None) -> bool:
+        """
+        Return True if ANY batch for this trainer (in this scope) has the location
+        exception flag set.  Joins trainer_cache → batch_status via batch_id + scope_key.
+        Returns False (no bypass) if anything is missing.
+        """
+        with self._db() as conn:
+            if scope_key:
+                row = conn.execute(self._q("""
+                    SELECT bs.exception_flag
+                    FROM trainer_cache tc
+                    JOIN batch_status bs
+                      ON bs.batch_id = tc.batch_id AND bs.scope_key = tc.scope_key
+                    WHERE tc.trainer_id = ? AND tc.scope_key = ?
+                      AND bs.exception_flag = 1
+                    LIMIT 1
+                """), (trainer_id, scope_key)).fetchone()
+            else:
+                row = conn.execute(self._q("""
+                    SELECT bs.exception_flag
+                    FROM trainer_cache tc
+                    JOIN batch_status bs
+                      ON bs.batch_id = tc.batch_id AND bs.scope_key = tc.scope_key
+                    WHERE tc.trainer_id = ?
+                      AND bs.exception_flag = 1
+                    LIMIT 1
+                """), (trainer_id,)).fetchone()
+        return bool(row)
+
     def update_exception_flag(self, batch_id: str, flag: int) -> int:
         """
         Set exception_flag for all batch_status rows with this batch_id (across all scopes).
