@@ -2085,6 +2085,170 @@ def webhook_trainer_update():
     return jsonify({"success": True, "message": "Trainer encoding started"}), 200
 
 
+# ─── Batch-trainers webhook ────────────────────────────────────────────────────
+
+@app.route("/api/webhook/batch-trainers-update", methods=["POST"])
+def webhook_batch_trainers_update():
+    """
+    Called from an All_Batches On Submit / On Edit Deluge workflow ONLY when
+    Batch_Status == "Ongoing" (the guard lives in Deluge, not here).
+
+    Receives the full trainer list for one batch, upserts each trainer into
+    trainer_cache, encodes photos for any trainer missing an embedding, then
+    reloads the in-memory trainer cache for the affected scope.
+
+    Body (JSON):
+        {
+            "batch_id":  "3987250000012345678",
+            "centre_id": "3987250000000045678",
+            "trainers":  [
+                {"id": "3987250000001234567", "role": "trainer"},
+                {"id": "3987250000001234890", "role": "co_trainer_1"},
+                {"id": "3987250000001234999", "role": "co_trainer_2"}
+            ]
+        }
+
+    Deluge snippet (All_Batches form — On Submit and On Edit):
+
+        if(input.Batch_Status == "Ongoing")
+        {
+            trainerList = List();
+            for each t in input.Trainers
+            {
+                trainerList.add({"id": t.ID.toString(), "role": "trainer"});
+            }
+            if(!input.CoTrainer1.isNull())
+            {
+                trainerList.add({"id": input.CoTrainer1.ID.toString(), "role": "co_trainer_1"});
+            }
+            if(!input.CoTrainer2.isNull())
+            {
+                trainerList.add({"id": input.CoTrainer2.ID.toString(), "role": "co_trainer_2"});
+            }
+            if(trainerList.size() > 0)
+            {
+                body = {
+                    "batch_id":  input.ID.toString(),
+                    "centre_id": input.Centres.ID.toString(),
+                    "trainers":  trainerList
+                };
+                webhookUrl = "https://trrain-attendance.onrender.com/api/webhook/batch-trainers-update";
+                if(thisapp.environment.linkname == "development")
+                {
+                    webhookUrl = "https://trrain-attendance-1.onrender.com/api/webhook/batch-trainers-update";
+                }
+                try
+                {
+                    response = invokeurl
+                    [
+                        url :webhookUrl
+                        type :POST
+                        body:body.toString()
+                        headers:{"X-Webhook-Secret":"<ADMIN_SECRET>","environment":thisapp.environment.linkname}
+                    ];
+                } catch (e)
+                {
+                    insert into Logs
+                    [
+                        Added_User=zoho.loginuser
+                        Exception=e.tostring()
+                        Module="Face Recog Trainer Sync Batch " + input.ID
+                    ];
+                }
+            }
+        }
+    """
+    secret = request.headers.get("X-Webhook-Secret") or request.args.get("secret", "")
+    if not _hmac.compare_digest(secret, ADMIN_SECRET):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    body      = request.get_json(force=True) or {}
+    batch_id  = (body.get("batch_id") or "").strip()
+    centre_id = (body.get("centre_id") or "").strip()
+    trainers  = body.get("trainers") or []   # [{id, role}, ...]
+    env       = _resolve_env(
+        body.get("zoho_environment") or body.get("environment") or
+        request.args.get("zoho_environment") or request.args.get("environment") or
+        request.headers.get("environment") or ""
+    )
+
+    if not batch_id or not centre_id:
+        return jsonify({"error": "batch_id and centre_id are required"}), 400
+    if not trainers:
+        return jsonify({"success": True, "message": "No trainers in payload — nothing to do"}), 200
+
+    # Build scope_key the same way students use it (env-prefixed if dev)
+    scope_key = _build_scope_key([centre_id], env)
+
+    logger.info(
+        f"[BatchTrainersWebhook] batch_id={batch_id!r} centre_id={centre_id!r} "
+        f"scope={scope_key!r} trainers={len(trainers)} env={env or 'production'}"
+    )
+
+    # ── Upsert metadata synchronously (fast, DB only) ─────────────────────────
+    for t in trainers:
+        tid  = (t.get("id") or "").strip()
+        role = (t.get("role") or "trainer").strip()
+        if not tid:
+            continue
+        att_queue.upsert_trainer_in_cache(
+            trainer_id=tid, batch_id=batch_id, scope_key=scope_key,
+            name="",        # name fetched lazily from photo-encode step if needed
+            role=role, centre_id=centre_id,
+        )
+
+    # ── Encode missing photos + reload in-memory cache (background) ──────────
+    def _background_encode_batch_trainers():
+        import numpy as np
+        missing = att_queue.get_trainers_missing_embedding(scope_key)
+        encoded = 0
+        for tid in missing:
+            try:
+                encoding, det_score, err = zoho.download_trainer_photo(tid, env=env)
+                if encoding is not None:
+                    att_queue.save_trainer_embedding(tid, encoding)
+                    encoded += 1
+                    logger.info(
+                        f"[BatchTrainersWebhook BG] Encoded trainer {tid} "
+                        f"(batch={batch_id}, det_score={det_score:.3f})"
+                    )
+                else:
+                    logger.warning(
+                        f"[BatchTrainersWebhook BG] No face for trainer {tid}: {err}"
+                    )
+            except Exception as _e:
+                logger.warning(
+                    f"[BatchTrainersWebhook BG] Encode failed for trainer {tid}: {_e}"
+                )
+
+        # Reload the in-memory cache for this scope from DB
+        rows = att_queue.load_trainers_from_db(scope_key)
+        trainers_cache = []
+        for r in rows:
+            if r.get("embedding") is not None:
+                try:
+                    arr = np.frombuffer(r["embedding"], dtype=np.float32)
+                    trainers_cache.append({
+                        "id":        r["trainer_id"],
+                        "name":      r["name"],
+                        "centre_id": r.get("centre_id", ""),
+                        "encodings": [arr],
+                    })
+                except Exception:
+                    pass
+        with _trainer_caches_lock:
+            fc = _trainer_scope_caches.get(scope_key) or FaceCache(ttl=CACHE_TTL_SECONDS)
+            fc.set(trainers_cache)
+            _trainer_scope_caches[scope_key] = fc
+        logger.info(
+            f"[BatchTrainersWebhook BG] scope={scope_key!r} — "
+            f"encoded {encoded} new photo(s), cache now has {len(trainers_cache)} trainer(s)"
+        )
+
+    threading.Thread(target=_background_encode_batch_trainers, daemon=True).start()
+    return jsonify({"success": True, "message": f"Processing {len(trainers)} trainer(s) for batch {batch_id}"}), 200
+
+
 @app.route("/api/webhook/feature-access-changed", methods=["POST"])
 @limiter.limit("10 per minute")
 def webhook_feature_access_changed():
