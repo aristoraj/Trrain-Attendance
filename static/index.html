@@ -884,9 +884,6 @@
   <button id="btn-sync-trainers" onclick="syncTrainers()" title="Load trainer photos for all ongoing batches" style="display:none;background:transparent;color:var(--text-secondary,#555);border:1.5px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;display:none;align-items:center;gap:6px;min-height:40px;flex-shrink:0;">
     <i class="bi bi-person-badge"></i> Sync Trainers
   </button>
-  <button id="btn-clear-trainer-today" onclick="clearTrainerToday()" title="Clear today's trainer check-in records (testing only)" style="display:none;background:transparent;color:#c0392b;border:1.5px solid #c0392b;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;align-items:center;gap:6px;min-height:40px;flex-shrink:0;">
-    <i class="bi bi-trash"></i> Clear Today
-  </button>
   <button id="btn-finish" onclick="showFinishModal()">
     <i class="bi bi-clipboard-check"></i> Summary
   </button>
@@ -2138,11 +2135,9 @@ function switchMode(mode) {
   _trainerMode = (mode === 'trainer');
   document.getElementById('tab-student').classList.toggle('active', !_trainerMode);
   document.getElementById('tab-trainer').classList.toggle('active',  _trainerMode);
-  // Show/hide Sync Trainers + Clear Today buttons
-  const syncBtn  = document.getElementById('btn-sync-trainers');
-  const clearBtn = document.getElementById('btn-clear-trainer-today');
-  if (syncBtn)  syncBtn.style.display  = _trainerMode ? 'flex' : 'none';
-  if (clearBtn) clearBtn.style.display = _trainerMode ? 'flex' : 'none';
+  // Show/hide Sync Trainers button
+  const syncBtn = document.getElementById('btn-sync-trainers');
+  if (syncBtn) syncBtn.style.display = _trainerMode ? 'flex' : 'none';
   _hideTrainerBatchSelect();
   resetVerification();
 }
@@ -2265,30 +2260,6 @@ async function syncTrainers() {
     alert('❌ Network error: ' + err.message);
   } finally {
     if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-person-badge"></i> Sync Trainers'; }
-  }
-}
-
-async function clearTrainerToday() {
-  if (!confirm('Clear ALL trainer check-in records for today? This cannot be undone.')) return;
-  const btn = document.getElementById('btn-clear-trainer-today');
-  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Clearing…'; }
-  try {
-    const resp = await authFetch('/api/admin/clear-trainer-today', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    const result = await resp.json();
-    if (result.success) {
-      alert('✅ ' + (result.message || 'Cleared.'));
-      resetVerification();
-    } else {
-      alert('❌ ' + (result.error || 'Failed to clear.'));
-    }
-  } catch (err) {
-    alert('❌ Network error: ' + err.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-trash"></i> Clear Today'; }
   }
 }
 

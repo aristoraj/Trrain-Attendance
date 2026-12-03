@@ -4289,7 +4289,6 @@ def admin_clear_today():
 
 
 @app.route("/api/admin/clear-trainer-today", methods=["POST"])
-@require_session
 @limiter.limit("10 per minute")
 def api_clear_trainer_today():
     """Clear today's trainer_checkin rows so a trainer can re-test check-in."""
