@@ -2531,10 +2531,13 @@ def verify_trainer():
         if not _centre_ids:
             return jsonify({"success": False, "error": "Could not determine your centre. Please contact admin."}), 400
 
+        _centre_id_set = set(_centre_ids)
         with _trainer_caches_lock:
+            # Match any scope key (single or multi-centre) that overlaps the user's centres
             _per_centre_caches = {
-                f"C:{cid}": _trainer_scope_caches.get(f"C:{cid}")
-                for cid in _centre_ids
+                sk: tc
+                for sk, tc in _trainer_scope_caches.items()
+                if sk.startswith("C:") and _centre_id_set.intersection(sk[2:].split(","))
             }
 
         _populated = {sk: tc for sk, tc in _per_centre_caches.items() if tc and not tc.is_empty()}
