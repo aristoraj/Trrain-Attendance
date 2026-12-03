@@ -4398,6 +4398,24 @@ def api_clear_trainer_today():
     })
 
 
+@app.route("/api/admin/clear-student-today", methods=["POST"])
+@limiter.limit("10 per minute")
+def api_clear_student_today():
+    """Clear today's student attendance rows so a student can re-test check-in."""
+    err = _admin_auth()
+    if err:
+        return err
+    data       = request.get_json(force=True, silent=True) or {}
+    student_id = (data.get("student_id") or "").strip() or None
+    count      = att_queue.clear_today_attendance(student_id=student_id)
+    logger.info(f"[Admin] clear-student-today: {count} row(s) deleted (student_id={student_id!r})")
+    return jsonify({
+        "success": True,
+        "cleared": count,
+        "message": f"Cleared {count} student attendance record(s) for today.",
+    })
+
+
 @app.route("/admin/undo-checkout", methods=["GET", "POST"])
 @limiter.limit("10 per minute")
 def admin_undo_checkout():

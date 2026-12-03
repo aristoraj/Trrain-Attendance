@@ -559,6 +559,26 @@ async function syncStudentCentres() {
   }
 }
 
+async function clearStudentToday() {
+  if (!confirm('Delete ALL student attendance records for today? This cannot be undone.')) return;
+  const btn = document.getElementById('btn-clear-student-today');
+  const msg = document.getElementById('clear-student-result');
+  btn.disabled = true; btn.textContent = '⏳ Clearing…';
+  msg.style.cssText = 'color:#94a3b8';
+  msg.textContent = 'Clearing…';
+  try {
+    const d = await api('/clear-student-today', { method: 'POST' });
+    if (!d) return;
+    msg.style.cssText = 'color:#16a34a;font-weight:600';
+    msg.textContent = '✓ ' + (d.message || 'Done.');
+  } catch(e) {
+    msg.style.cssText = 'color:#dc2626';
+    msg.textContent = '✗ ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '🗑 Clear Today\'s Student Attendance';
+  }
+}
+
 async function clearTrainerToday() {
   if (!confirm('Delete ALL trainer check-in records for today? This cannot be undone.')) return;
   const btn = document.getElementById('btn-clear-trainer-today');
@@ -922,6 +942,21 @@ function renderToolsTab() {
         </p>
         <button class="btn-search" id="btn-sync-student-centres" onclick="syncStudentCentres()" style="background:#7c3aed">⟳ Sync Student Centres</button>
         <div id="sync-student-centres-result" style="margin-top:16px;font-size:13px"></div>
+      </div>
+
+      <!-- Clear Student Attendance Today -->
+      <div class="card" style="padding:24px">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+          <span style="font-size:18px">🗑️</span>
+          <h3 style="font-size:15px;font-weight:700">Clear Student Attendance Today</h3>
+        </div>
+        <p style="font-size:13px;color:#64748b;margin-bottom:18px;line-height:1.6">
+          Deletes all student attendance rows from the local DB for today's date so students can
+          re-test the full check-in → checkout flow. Does <strong>not</strong> affect Zoho records.
+        </p>
+        <button class="btn-search" id="btn-clear-student-today" onclick="clearStudentToday()"
+          style="background:#dc2626">🗑 Clear Today's Student Attendance</button>
+        <div id="clear-student-result" style="margin-top:16px;font-size:13px"></div>
       </div>
 
       <!-- Clear Trainer Check-ins Today -->
