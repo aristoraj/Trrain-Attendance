@@ -70,7 +70,7 @@ class _ConnWrapper:
 
     def execute(self, sql: str, params=()):
         if self._pg:
-            self._cur.execute(sql, params)
+            self._cur.execute(sql, params if params else None)
             return self._cur
         else:
             return self._raw.execute(sql, params)

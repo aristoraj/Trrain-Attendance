@@ -311,9 +311,9 @@ class ZohoCreatorAPI:
                                 "end_date":       str(rec.get(FIELD_BATCH_END_DATE) or ""),
                                 "exception_flag": _exc,
                                 "centre_id":      c_id,
-                                "trainers":       _parse_trainer_lookup(rec.get(FIELD_BATCH_TRAINERS)),
-                                "co_trainer_1":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_1)),
-                                "co_trainer_2":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_2)),
+                                "trainers":       self._parse_trainer_lookup(rec.get(FIELD_BATCH_TRAINERS)),
+                                "co_trainer_1":   self._parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_1)),
+                                "co_trainer_2":   self._parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_2)),
                             })
 
             if len(records) < 200:
@@ -386,9 +386,9 @@ class ZohoCreatorAPI:
                                         "end_date":       str(rec.get(FIELD_BATCH_END_DATE) or ""),
                                         "exception_flag": _exc2,
                                         "centre_id":      c_id,
-                                        "trainers":       _parse_trainer_lookup(rec.get(FIELD_BATCH_TRAINERS)),
-                                        "co_trainer_1":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_1)),
-                                        "co_trainer_2":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_2)),
+                                        "trainers":       self._parse_trainer_lookup(rec.get(FIELD_BATCH_TRAINERS)),
+                                        "co_trainer_1":   self._parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_1)),
+                                        "co_trainer_2":   self._parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_2)),
                                     })
 
                 if len(records) < 200:
