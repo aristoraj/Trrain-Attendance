@@ -3980,12 +3980,17 @@ def admin_login():
             return make_response("Wrong secret.", 401)
         redirect_to = request.args.get("next", "/admin/sync-status")
         resp = make_response(redirect(redirect_to, code=302))
+        _is_https = (
+            request.is_secure
+            or request.headers.get("X-Forwarded-Proto", "http") == "https"
+        )
         resp.set_cookie(
             _ADMIN_COOKIE,
             _make_admin_cookie_value(),
             max_age=_ADMIN_COOKIE_TTL,
             httponly=True,
             samesite="Strict",
+            secure=_is_https,
         )
         return resp
     return make_response("""
