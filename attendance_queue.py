@@ -3227,19 +3227,24 @@ class AttendanceQueue:
         return [dict(r) for r in rows]
 
     def get_trainers_missing_embedding(self, scope_key: str = None) -> list:
-        """Return trainer_ids (distinct) with has_embedding=0 for a scope (or globally)."""
+        """Return trainer_ids (distinct) missing a usable embedding for a scope (or globally).
+
+        A row is considered missing when has_embedding=0 OR the embedding blob is NULL
+        (guards against the flag being set without an actual blob ever being written).
+        """
         with self._db() as conn:
             if scope_key:
                 rows = conn.execute(
                     self._q(
                         "SELECT DISTINCT trainer_id FROM trainer_cache "
-                        "WHERE scope_key=? AND has_embedding=0"
+                        "WHERE scope_key=? AND (has_embedding=0 OR embedding IS NULL)"
                     ),
                     (scope_key,),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT DISTINCT trainer_id FROM trainer_cache WHERE has_embedding=0"
+                    "SELECT DISTINCT trainer_id FROM trainer_cache "
+                    "WHERE has_embedding=0 OR embedding IS NULL"
                 ).fetchall()
         return [r["trainer_id"] for r in rows]
 
