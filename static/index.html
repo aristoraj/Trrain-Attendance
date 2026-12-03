@@ -2191,6 +2191,7 @@ async function postTrainerAttendance(verifyData, imageData) {
         attendance_date:  verifyData.attendance_date || '',
         is_checkout:      verifyData.is_checkout || false,
         zoho_record_id:   verifyData.zoho_record_id || '',
+        action:           state.captureAction || '',
         lat:              _gpsState.lat,
         lng:              _gpsState.lng,
         zoho_environment: ZOHO_ENV || '',

@@ -2812,6 +2812,7 @@ def post_trainer_attendance():
         is_checkout  = bool(data.get("is_checkout", False))
         zoho_rec_id  = (data.get("zoho_record_id") or "").strip()
         env          = _resolve_env(data.get("zoho_environment"))
+        action_field = (data.get("action") or "").strip()
 
         if not trainer_id or not batch_id or not att_date:
             return jsonify({"success": False, "error": "trainer_id, batch_id, attendance_date required"}), 400
@@ -2900,6 +2901,8 @@ def post_trainer_attendance():
             FIELD_ATT_VALUE:           1,
             FIELD_CHECK_IN:            now_time,
         }
+        if action_field:
+            payload[FIELD_ATT_ACTION] = action_field
         if centre_id:
             payload[FIELD_TRAINER_CENTRE] = centre_id
         if batch_id:
