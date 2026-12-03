@@ -139,6 +139,8 @@ FIELD_BATCH_DISPLAY   = os.environ.get("FIELD_BATCH_DISPLAY",   "Batch_ID")
 # Start/end date fields in the Batches form — used to detect completed batches
 FIELD_BATCH_START_DATE = os.environ.get("FIELD_BATCH_START_DATE", "Batch_Start_Date")
 FIELD_BATCH_END_DATE   = os.environ.get("FIELD_BATCH_END_DATE",   "Batch_End_Date")
+# F2: location exception flag — when "TRUE", the distance gate is bypassed for the batch
+FIELD_BATCH_EXCEPTION_FLAG = os.environ.get("FIELD_BATCH_EXCEPTION_FLAG", "Location_Exception_for_Attendance")
 
 # ─── Centres report (for center-scoped student lookup) ───────────────────────
 # Report link name of the Centres report in Zoho Creator

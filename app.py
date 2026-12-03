@@ -2344,6 +2344,14 @@ def verify():
         except Exception as _cap_err:
             logger.warning(f"Checkout photo capture skipped: {_cap_err}")
 
+        # ── Exception flag (F2) — bypass F1 distance gate if set ────────────────
+        _f2_bypass = att_queue.get_exception_flag_for_student(best_match["id"], scope_key_in)
+        if _f2_bypass:
+            logger.info(
+                f"[F2] Location exception active for {best_match['name']} "
+                f"(student_id={best_match['id']}) — GPS gate bypassed"
+            )
+
         # ── Distance gate (F1) ───────────────────────────────────────────────────
         # Read device GPS sent in the request (optional — if absent, fail open).
         try:
@@ -2352,7 +2360,7 @@ def verify():
         except (TypeError, ValueError):
             _dev_lat, _dev_lng = None, None
 
-        if _dev_lat is not None and _dev_lng is not None:
+        if not _f2_bypass and _dev_lat is not None and _dev_lng is not None:
             _student_cid = best_match.get("centre_id", "")
             _centre_lat, _centre_lng = att_queue.get_coords_for_centre(_student_cid) if _student_cid else (None, None)
 

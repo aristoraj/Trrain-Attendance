@@ -18,6 +18,7 @@ from config import (
     ZOHO_STUDENT_REPORT, ZOHO_ATTENDANCE_FORM, ZOHO_ATTENDANCE_REPORT,
     ZOHO_BATCHES_REPORT, FIELD_BATCH_STATUS, FIELD_BATCH_CENTER, FIELD_STUDENT_BATCH,
     FIELD_BATCH_DISPLAY, FIELD_BATCH_START_DATE, FIELD_BATCH_END_DATE,
+    FIELD_BATCH_EXCEPTION_FLAG,
     ZOHO_CENTRES_REPORT, FIELD_CENTRE_LOGIN_EMAIL, FIELD_CENTRE_NAME,
     FIELD_CENTRE_ZONE, FIELD_CENTRE_LATITUDE, FIELD_CENTRE_LONGITUDE,
     ZOHO_ZONES_REPORT, FIELD_ZONE_NAME,
@@ -275,15 +276,17 @@ class ZohoCreatorAPI:
                         bid = str(bid)
                         batch_ids.append(bid)
                         bname = str(rec.get(FIELD_BATCH_DISPLAY) or "").strip()
+                        _exc  = str(rec.get(FIELD_BATCH_EXCEPTION_FLAG) or "").strip().upper() == "TRUE"
                         if batch_names_out is not None:
                             batch_names_out.append(bname)
                         if batch_info_out is not None:
                             batch_info_out.append({
-                                "id":         bid,
-                                "name":       bname,
-                                "status":     str(rec.get(FIELD_BATCH_STATUS) or "Ongoing"),
-                                "start_date": str(rec.get(FIELD_BATCH_START_DATE) or ""),
-                                "end_date":   str(rec.get(FIELD_BATCH_END_DATE) or ""),
+                                "id":             bid,
+                                "name":           bname,
+                                "status":         str(rec.get(FIELD_BATCH_STATUS) or "Ongoing"),
+                                "start_date":     str(rec.get(FIELD_BATCH_START_DATE) or ""),
+                                "end_date":       str(rec.get(FIELD_BATCH_END_DATE) or ""),
+                                "exception_flag": _exc,
                             })
 
             if len(records) < 200:
@@ -347,12 +350,14 @@ class ZohoCreatorAPI:
                                 if batch_names_out is not None:
                                     batch_names_out.append(bname)
                                 if batch_info_out is not None:
+                                    _exc2 = str(rec.get(FIELD_BATCH_EXCEPTION_FLAG) or "").strip().upper() == "TRUE"
                                     batch_info_out.append({
-                                        "id":         bid,
-                                        "name":       bname,
-                                        "status":     str(rec.get(FIELD_BATCH_STATUS) or ""),
-                                        "start_date": str(rec.get(FIELD_BATCH_START_DATE) or ""),
-                                        "end_date":   str(rec.get(FIELD_BATCH_END_DATE) or ""),
+                                        "id":             bid,
+                                        "name":           bname,
+                                        "status":         str(rec.get(FIELD_BATCH_STATUS) or ""),
+                                        "start_date":     str(rec.get(FIELD_BATCH_START_DATE) or ""),
+                                        "end_date":       str(rec.get(FIELD_BATCH_END_DATE) or ""),
+                                        "exception_flag": _exc2,
                                     })
 
                 if len(records) < 200:

@@ -40,13 +40,14 @@
 
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 1 | Add `FIELD_BATCH_EXCEPTION_FLAG` to `config.py` | ⬜ Not Started | — |
-| 2 | Add `exception_flag INTEGER DEFAULT 0` column to `batch_status` table with migration guard | ⬜ Not Started | — |
-| 3 | In `get_ongoing_batch_ids()`, read `FIELD_BATCH_EXCEPTION_FLAG` and store alongside each batch record | ⬜ Not Started | — |
-| 4 | In `save_batch_statuses()`, persist the flag into the `batch_status` row | ⬜ Not Started | — |
-| 5 | In `/api/verify`, before running haversine check, read `exception_flag` for matched batch; if set, skip distance check and log bypass | ⬜ Not Started | — |
+| 1 | Add `FIELD_BATCH_EXCEPTION_FLAG` to `config.py` | ✅ Done | pending |
+| 2 | Add `exception_flag INTEGER DEFAULT 0` column to `batch_status` table with migration guard | ✅ Done | pending |
+| 3 | In `get_ongoing_batch_ids()`, read `FIELD_BATCH_EXCEPTION_FLAG` and store alongside each batch record (both main + fallback loops) | ✅ Done | pending |
+| 4 | In `save_batch_statuses()`, persist the flag into the `batch_status` row | ✅ Done | pending |
+| 5 | Add `get_exception_flag_for_student()` DB helper in `attendance_queue.py` | ✅ Done | pending |
+| 6 | In `/api/verify`, before haversine check, call `get_exception_flag_for_student()`; if True, skip F1 and log bypass | ✅ Done | pending |
 
-**F2 Status: ⬜ Not Started**
+**F2 Status: ✅ Complete**
 
 ---
 
@@ -126,7 +127,7 @@
 
 ## Build Order
 ```
-F1 ✅ → F2 ⬜ → F5 ⬜ → F3 (A→B→C→D) ⬜ → test → push to main
+F1 ✅ → F2 ✅ → F5 ⬜ → F3 (A→B→C→D) ⬜ → test → push to main
 F7 and F6 are LEAP-only and can run in parallel
 ```
 
@@ -136,7 +137,7 @@ F7 and F6 are LEAP-only and can run in parallel
 | Feature | Status |
 |---------|--------|
 | F1 Distance gate | ✅ Complete |
-| F2 Exception flag | ⬜ Not Started |
+| F2 Exception flag | ✅ Complete |
 | F5 Placed trainee block | ⬜ Not Started |
 | F3 Trainer attendance | ⬜ Not Started |
 | F7 Trainer dashboards | ⏭️ LEAP-only |

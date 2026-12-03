@@ -567,13 +567,14 @@ class AttendanceQueue:
         """
         conn.execute("""
             CREATE TABLE IF NOT EXISTS batch_status (
-                batch_id    TEXT NOT NULL,
-                scope_key   TEXT NOT NULL,
-                batch_name  TEXT NOT NULL DEFAULT '',
-                status      TEXT NOT NULL DEFAULT 'Ongoing',
-                start_date  TEXT NOT NULL DEFAULT '',
-                end_date    TEXT NOT NULL DEFAULT '',
-                updated_at  TEXT NOT NULL,
+                batch_id       TEXT NOT NULL,
+                scope_key      TEXT NOT NULL,
+                batch_name     TEXT NOT NULL DEFAULT '',
+                status         TEXT NOT NULL DEFAULT 'Ongoing',
+                start_date     TEXT NOT NULL DEFAULT '',
+                end_date       TEXT NOT NULL DEFAULT '',
+                exception_flag INTEGER NOT NULL DEFAULT 0,
+                updated_at     TEXT NOT NULL,
                 PRIMARY KEY (batch_id, scope_key)
             )
         """)
@@ -581,34 +582,58 @@ class AttendanceQueue:
             "CREATE INDEX IF NOT EXISTS idx_bs_scope "
             "ON batch_status(scope_key)"
         )
+        # Migration: add exception_flag column to existing deployments
+        if self._is_postgres:
+            conn.execute("SAVEPOINT add_bs_exception")
+            try:
+                conn.execute("ALTER TABLE batch_status ADD COLUMN exception_flag INTEGER NOT NULL DEFAULT 0")
+                conn.execute("RELEASE SAVEPOINT add_bs_exception")
+            except Exception:
+                conn.execute("ROLLBACK TO SAVEPOINT add_bs_exception")
+                conn.execute("RELEASE SAVEPOINT add_bs_exception")
+        else:
+            try:
+                conn.execute("ALTER TABLE batch_status ADD COLUMN exception_flag INTEGER NOT NULL DEFAULT 0")
+            except Exception:
+                pass
 
     def save_batch_statuses(self, scope_key: str, batches: list) -> None:
         """
         Persist the current list of Ongoing batches for a scope.
-        Each item in `batches`: {id, name, status, start_date, end_date}
+        Each item in `batches`: {id, name, status, start_date, end_date, exception_flag}
         """
         now = datetime.now().isoformat()
         with self._db() as conn:
             for b in batches:
+                _flag = 1 if b.get("exception_flag") else 0
                 if self._is_postgres:
                     conn.execute(self._q("""
-                        INSERT INTO batch_status (batch_id, scope_key, batch_name, status, start_date, end_date, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO batch_status
+                            (batch_id, scope_key, batch_name, status, start_date, end_date, exception_flag, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(batch_id, scope_key) DO UPDATE
                             SET batch_name=excluded.batch_name,
                                 status=excluded.status,
                                 start_date=excluded.start_date,
                                 end_date=excluded.end_date,
+                                exception_flag=excluded.exception_flag,
                                 updated_at=excluded.updated_at
                     """), (b["id"], scope_key, b.get("name",""), b.get("status","Ongoing"),
-                           b.get("start_date",""), b.get("end_date",""), now))
+                           b.get("start_date",""), b.get("end_date",""), _flag, now))
                 else:
                     conn.execute(self._q("""
-                        INSERT OR REPLACE INTO batch_status
-                            (batch_id, scope_key, batch_name, status, start_date, end_date, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO batch_status
+                            (batch_id, scope_key, batch_name, status, start_date, end_date, exception_flag, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(batch_id, scope_key) DO UPDATE
+                            SET batch_name=excluded.batch_name,
+                                status=excluded.status,
+                                start_date=excluded.start_date,
+                                end_date=excluded.end_date,
+                                exception_flag=excluded.exception_flag,
+                                updated_at=excluded.updated_at
                     """), (b["id"], scope_key, b.get("name",""), b.get("status","Ongoing"),
-                           b.get("start_date",""), b.get("end_date",""), now))
+                           b.get("start_date",""), b.get("end_date",""), _flag, now))
 
     def get_known_batch_ids(self, scope_key: str) -> list[str]:
         """Return batch IDs previously recorded as Ongoing for this scope."""
@@ -627,6 +652,33 @@ class AttendanceQueue:
                 (scope_key,)
             ).fetchall()
         return {r["batch_id"]: r["status"] for r in rows}
+
+    def get_exception_flag_for_student(self, student_id: str, scope_key: str = None) -> bool:
+        """
+        Return True if the batch for this student has the location exception flag set.
+        Looks up student_cache.batch_id → batch_status.exception_flag.
+        Returns False (no bypass) if anything is missing.
+        """
+        with self._db() as conn:
+            if scope_key:
+                row = conn.execute(self._q("""
+                    SELECT bs.exception_flag
+                    FROM student_cache sc
+                    JOIN batch_status bs
+                      ON bs.batch_id = sc.batch_id AND bs.scope_key = sc.scope_key
+                    WHERE sc.student_id = ? AND sc.scope_key = ?
+                    LIMIT 1
+                """), (student_id, scope_key)).fetchone()
+            else:
+                row = conn.execute(self._q("""
+                    SELECT bs.exception_flag
+                    FROM student_cache sc
+                    JOIN batch_status bs
+                      ON bs.batch_id = sc.batch_id AND bs.scope_key = sc.scope_key
+                    WHERE sc.student_id = ?
+                    LIMIT 1
+                """), (student_id,)).fetchone()
+        return bool(row and row["exception_flag"])
 
     def update_batch_status_field(self, batch_id: str, scope_key: str, status: str) -> None:
         """Update the status column of an existing batch_status row (e.g. Ongoing → Hold)."""
