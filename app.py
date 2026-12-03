@@ -2162,11 +2162,12 @@ def webhook_batch_trainers_update():
     if not _hmac.compare_digest(secret, ADMIN_SECRET):
         return jsonify({"error": "Unauthorized"}), 401
 
-    body      = request.get_json(force=True) or {}
-    batch_id  = (body.get("batch_id") or "").strip()
-    centre_id = (body.get("centre_id") or "").strip()
-    trainers  = body.get("trainers") or []   # [{id, role}, ...]
-    env       = _resolve_env(
+    body       = request.get_json(force=True) or {}
+    batch_id   = (body.get("batch_id")   or "").strip()
+    batch_name = (body.get("batch_name") or "").strip()  # human-readable label (e.g. Batch_ID field)
+    centre_id  = (body.get("centre_id")  or "").strip()
+    trainers   = body.get("trainers") or []   # [{id, role}, ...]
+    env        = _resolve_env(
         body.get("zoho_environment") or body.get("environment") or
         request.args.get("zoho_environment") or request.args.get("environment") or
         request.headers.get("environment") or ""
@@ -2181,9 +2182,19 @@ def webhook_batch_trainers_update():
     scope_key = _build_scope_key([centre_id], env)
 
     logger.info(
-        f"[BatchTrainersWebhook] batch_id={batch_id!r} centre_id={centre_id!r} "
-        f"scope={scope_key!r} trainers={len(trainers)} env={env or 'production'}"
+        f"[BatchTrainersWebhook] batch_id={batch_id!r} batch_name={batch_name!r} "
+        f"centre_id={centre_id!r} scope={scope_key!r} trainers={len(trainers)} env={env or 'production'}"
     )
+
+    # Ensure batch_status has a row for this batch so get_batch_name() works in the UI
+    att_queue.save_batch_statuses(scope_key, [{
+        "id":             batch_id,
+        "name":           batch_name or batch_id,
+        "status":         "Ongoing",
+        "start_date":     "",
+        "end_date":       "",
+        "exception_flag": False,
+    }])
 
     # ── Upsert metadata synchronously (fast, DB only) ─────────────────────────
     for t in trainers:
@@ -3346,6 +3357,8 @@ def admin_sync_trainers():
 
         total_upserted = total_encoded = 0
         for scope_key, s_batches in scope_batches.items():
+            # Populate batch_status so get_batch_name() works for the batch picker
+            att_queue.save_batch_statuses(scope_key, s_batches)
             result = zoho.sync_trainers_for_scope(
                 s_batches, scope_key, att_queue, env=env, encode=True
             )
@@ -3413,6 +3426,7 @@ def api_admin_sync_trainers_force():
             batch_info: list = []
             zoho.get_ongoing_batch_ids(centres, env=sk_env, batch_info_out=batch_info)
             if batch_info:
+                att_queue.save_batch_statuses(scope_key, batch_info)
                 result = zoho.sync_trainers_for_scope(
                     batch_info, scope_key, att_queue, env=sk_env, encode=True
                 )

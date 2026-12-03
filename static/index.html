@@ -2178,8 +2178,8 @@ async function confirmTrainerBatch() {
   const alreadyDone  = selectedOpt.dataset.alreadyDone === '1';
   const zohoRecId    = selectedOpt.dataset.zohoRecId   || '';
 
-  _hideTrainerBatchSelect();
   const { verifyData, imageData } = _pendingTrainerData;
+  _hideTrainerBatchSelect();
 
   if (alreadyDone) {
     showBanner(esc(verifyData.name), 'info', null, 'Already checked in and out today for this batch.');
