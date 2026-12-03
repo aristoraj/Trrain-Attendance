@@ -2306,6 +2306,17 @@ class AttendanceQueue:
             ).fetchone()
         return row["scope_key"] if row else ""
 
+    def get_batch_name(self, batch_id: str) -> str:
+        """Return the human-readable batch name from batch_status, or '' if not found."""
+        if not batch_id:
+            return ""
+        with self._db() as conn:
+            row = conn.execute(
+                self._q("SELECT batch_name FROM batch_status WHERE batch_id = ? LIMIT 1"),
+                (batch_id,)
+            ).fetchone()
+        return (row["batch_name"] or "") if row else ""
+
     def get_all_student_ids(self) -> set:
         """Return the set of all student_ids present anywhere in student_cache."""
         with self._db() as conn:

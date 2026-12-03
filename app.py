@@ -2969,9 +2969,10 @@ def verify_trainer():
                 _ex = att_queue.get_trainer_checkin_today(trainer_id, b["batch_id"], today_str)
                 _is_co = _ex is not None and _ex.get("checkout_time") is None
                 _already = _ex is not None and _ex.get("checkout_time") is not None
+                _bname = att_queue.get_batch_name(b["batch_id"]) or b["batch_id"]
                 batch_entries.append({
                     "id":             b["batch_id"],
-                    "name":           b.get("name", b["batch_id"]),
+                    "name":           _bname,
                     "role":           b["role"],
                     "centre_id":      b.get("centre_id", ""),
                     "is_checkout":    _is_co,

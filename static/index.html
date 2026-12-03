@@ -2243,6 +2243,7 @@ async function postTrainerAttendance(verifyData, imageData) {
   } catch (err) {
     console.error('[TrainerAttendance] post failed:', err);
     showBanner('Trainer attendance failed: ' + err.message, 'danger');
+    setTimeout(() => resetVerification(), 5000);
     resetForRetry();
   }
 }
