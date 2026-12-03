@@ -2519,34 +2519,47 @@ def verify_trainer():
         if encoding is None:
             return jsonify({"success": False, "error": enc_err or "No face detected."}), 200
 
-        # ── 3. Load trainer cache for this scope ──────────────────────────────
-        # Derive scope_key from session centres when the client didn't send one
-        if not scope_key_in and user_email:
-            try:
-                _centres = get_user_centers_cached(user_email, env=env)
-                scope_key_in = _build_scope_key(_centres, env) if _centres else None
-            except Exception as _se:
-                logger.warning(f"verify-trainer: centre lookup failed for {user_email}: {_se}")
-        if not scope_key_in:
-            return jsonify({"success": False, "error": "Could not determine your scope. Please contact admin."}), 400
+        # ── 3. Load trainer caches for this user's centres ───────────────────
+        # Trainers are stored per-centre (C:<id>), not in the combined scope key.
+        # Resolve the user's individual centre IDs, then search each cache.
+        try:
+            _centres_raw = get_user_centers_cached(user_email, env=env) if user_email else []
+        except Exception as _se:
+            logger.warning(f"verify-trainer: centre lookup failed for {user_email}: {_se}")
+            _centres_raw = []
+        _centre_ids = [c for c in _centres_raw if c.strip().isdigit()]
+        if not _centre_ids:
+            return jsonify({"success": False, "error": "Could not determine your centre. Please contact admin."}), 400
 
         with _trainer_caches_lock:
-            tcache = _trainer_scope_caches.get(scope_key_in)
+            _per_centre_caches = {
+                f"C:{cid}": _trainer_scope_caches.get(f"C:{cid}")
+                for cid in _centre_ids
+            }
 
-        if not tcache or tcache.is_empty():
+        _populated = {sk: tc for sk, tc in _per_centre_caches.items() if tc and not tc.is_empty()}
+        if not _populated:
             return jsonify({
                 "success": False,
                 "error": "No trainers enrolled for this centre. Use admin panel to sync trainers.",
             }), 200
 
-        # ── 4. Face match ──────────────────────────────────────────────────────
+        # ── 4. Face match across all centre caches ────────────────────────────
         from face_utils import FACE_MATCH_TOLERANCE as _FMT, FACE_MATCH_MIN_MARGIN as _FMM
-        best = find_best_match(encoding, tcache)
-        if best is None or best.get("score", 0) < _FMT:
+        best = None
+        matched_scope = None
+        for _sk, _tc in _populated.items():
+            _candidate = find_best_match(encoding, _tc)
+            if _candidate and _candidate.get("score", 0) >= _FMT:
+                if best is None or _candidate["score"] > best["score"]:
+                    best = _candidate
+                    matched_scope = _sk
+        if best is None:
             return jsonify({"success": False, "error": "Trainer not recognised. Please try again."}), 200
 
         trainer_id   = best["id"]
         trainer_name = best.get("name", "")
+        scope_key_in = matched_scope  # per-centre scope key where trainer was found
 
         # ── 5. F1 GPS gate (fail open if coords missing) ──────────────────────
         try:
