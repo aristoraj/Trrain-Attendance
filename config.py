@@ -172,6 +172,11 @@ FIELD_BATCH_CO_TRAINER_1       = os.environ.get("FIELD_BATCH_CO_TRAINER_1",     
 FIELD_BATCH_CO_TRAINER_2       = os.environ.get("FIELD_BATCH_CO_TRAINER_2",       "CoTrainer2")
 FIELD_TRAINER_PHOTO            = os.environ.get("FIELD_TRAINER_PHOTO",            "Trainer_Photo")
 FIELD_TRAINER_CENTRE           = os.environ.get("FIELD_TRAINER_CENTRE",           "Centre")
+# Fields in Trainer_Attendance form (lookup + type fields)
+FIELD_TRAINER_ATT_TRAINER      = os.environ.get("FIELD_TRAINER_ATT_TRAINER",      "Trainer")
+FIELD_TRAINER_ATT_TYPE         = os.environ.get("FIELD_TRAINER_ATT_TYPE",         "Trainer_Type")
+FIELD_ATT_CHECKIN_DIST         = os.environ.get("FIELD_ATT_CHECKIN_DIST",         "Checkin_Distance")
+FIELD_ATT_CHECKOUT_DIST        = os.environ.get("FIELD_ATT_CHECKOUT_DIST",        "Checkout_Distance")
 
 # ─── User Management (feature-flag gate) ─────────────────────────────────────
 # Report that holds one record per Zoho user with feature-flag fields.

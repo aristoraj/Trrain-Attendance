@@ -2712,6 +2712,157 @@ def record_trainer_checkin():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+# Role → Zoho Trainer_Type dropdown value
+_ROLE_TO_TRAINER_TYPE = {
+    "trainer":      "Trainer",
+    "co_trainer_1": "CoTrainer 1",
+    "co_trainer_2": "CoTrainer 2",
+}
+
+
+@app.route("/api/post-trainer-attendance", methods=["POST"])
+@require_session
+@limiter.limit("60 per minute")
+def post_trainer_attendance():
+    """
+    Primary server-side trainer attendance posting — mirrors /api/post-attendance.
+    Builds the Zoho payload, posts directly (no queue; trainer volumes are small),
+    logs locally to trainer_checkin, and uploads the live-capture photo async.
+
+    Request JSON: {trainer_id, batch_id, centre_id, role, scope_key,
+                   attendance_date, is_checkout, zoho_record_id (checkout only),
+                   lat, lng, zoho_environment}
+    """
+    from config import (
+        FIELD_ATT_DATE, FIELD_ATT_STATUS, FIELD_ATT_CHECKED_OUT, FIELD_ATT_VALUE,
+        FIELD_CHECK_IN, FIELD_CHECK_OUT, FIELD_ATT_ACTION,
+        FIELD_ATT_CHECKIN_LAT, FIELD_ATT_CHECKIN_LNG,
+        FIELD_ATT_CHECKOUT_LAT, FIELD_ATT_CHECKOUT_LNG,
+        FIELD_ATT_CHECKIN_DIST, FIELD_ATT_CHECKOUT_DIST,
+        FIELD_ATT_BATCH, FIELD_TRAINER_CENTRE,
+        FIELD_TRAINER_ATT_TRAINER, FIELD_TRAINER_ATT_TYPE,
+    )
+    try:
+        data         = request.get_json(force=True) or {}
+        trainer_id   = (data.get("trainer_id")   or "").strip()
+        batch_id     = (data.get("batch_id")      or "").strip()
+        centre_id    = (data.get("centre_id")     or "").strip()
+        role         = (data.get("role")          or "trainer").strip()
+        scope_key    = (data.get("scope_key")     or "").strip()
+        att_date     = (data.get("attendance_date") or "").strip()
+        is_checkout  = bool(data.get("is_checkout", False))
+        zoho_rec_id  = (data.get("zoho_record_id") or "").strip()
+        env          = _resolve_env(data.get("zoho_environment"))
+
+        if not trainer_id or not batch_id or not att_date:
+            return jsonify({"success": False, "error": "trainer_id, batch_id, attendance_date required"}), 400
+
+        try:
+            lat    = float(data["lat"])    if data.get("lat")    is not None else None
+            lng    = float(data["lng"])    if data.get("lng")    is not None else None
+            dist_m = float(data["dist_m"]) if data.get("dist_m") is not None else None
+        except (TypeError, ValueError):
+            lat = lng = dist_m = None
+
+        now_ist      = datetime.now(_IST)
+        now_time     = now_ist.strftime("%H:%M:%S")
+        trainer_type = _ROLE_TO_TRAINER_TYPE.get(role, "Trainer")
+
+        if is_checkout:
+            # ── Checkout: PATCH existing record ───────────────────────────────
+            if not zoho_rec_id:
+                # Try to find the record from DB
+                existing = att_queue.get_trainer_checkin_today(trainer_id, batch_id, att_date)
+                zoho_rec_id = existing.get("zoho_record_id", "") if existing else ""
+
+            if not zoho_rec_id:
+                return jsonify({"success": False, "error": "No check-in record found to check out from."}), 400
+
+            patch_payload = {
+                FIELD_CHECK_OUT:         now_time,
+                FIELD_ATT_CHECKED_OUT:   "Yes",
+            }
+            if lat is not None:
+                patch_payload[FIELD_ATT_CHECKOUT_LAT] = round(lat, 6)
+            if lng is not None:
+                patch_payload[FIELD_ATT_CHECKOUT_LNG] = round(lng, 6)
+
+            zoho_resp = zoho.patch_trainer_attendance(zoho_rec_id, patch_payload, env=env)
+            att_queue.save_trainer_checkout(
+                trainer_id=trainer_id, batch_id=batch_id,
+                attendance_date=att_date, checkout_time=now_time,
+                checkout_lat=lat, checkout_lng=lng, checkout_dist_m=dist_m,
+            )
+            logger.info(f"[TrainerCheckout] {trainer_id} batch={batch_id} rec={zoho_rec_id}")
+            return jsonify({
+                "success":     True,
+                "is_checkout": True,
+                "time":        now_time,
+                "zoho_record_id": zoho_rec_id,
+            })
+
+        # ── Check-in: POST new record ──────────────────────────────────────────
+        payload = {
+            FIELD_TRAINER_ATT_TRAINER: trainer_id,
+            FIELD_TRAINER_ATT_TYPE:    trainer_type,
+            FIELD_ATT_DATE:            att_date,
+            FIELD_ATT_STATUS:          "Present",
+            FIELD_ATT_CHECKED_OUT:     "No",
+            FIELD_ATT_VALUE:           1,
+            FIELD_CHECK_IN:            now_time,
+        }
+        if centre_id:
+            payload[FIELD_TRAINER_CENTRE] = centre_id
+        if batch_id:
+            payload[FIELD_ATT_BATCH] = batch_id
+        if lat is not None:
+            payload[FIELD_ATT_CHECKIN_LAT] = round(lat, 6)
+        if lng is not None:
+            payload[FIELD_ATT_CHECKIN_LNG] = round(lng, 6)
+
+        zoho_resp   = zoho.post_trainer_attendance(payload, env=env)
+        new_rec_id  = (zoho_resp.get("data") or {}).get("ID", "")
+
+        att_queue.save_trainer_checkin(
+            trainer_id=trainer_id, batch_id=batch_id, scope_key=scope_key,
+            attendance_date=att_date, checkin_time=now_time,
+            checkin_lat=lat, checkin_lng=lng, checkin_dist_m=dist_m,
+        )
+        if new_rec_id:
+            att_queue.save_trainer_zoho_record_id(trainer_id, batch_id, att_date, new_rec_id)
+
+        # Upload live-capture photo async (best-effort)
+        if new_rec_id:
+            try:
+                with _captures_lock:
+                    cap_entry = _pending_captures.get(trainer_id)
+                if cap_entry:
+                    jpeg_bytes, _ = cap_entry
+                    threading.Thread(
+                        target=zoho.upload_trainer_checkin_photo,
+                        args=(new_rec_id, jpeg_bytes, env),
+                        daemon=True,
+                    ).start()
+            except Exception as _pe:
+                logger.warning(f"Trainer photo upload skipped: {_pe}")
+
+        logger.info(
+            f"[TrainerCheckin] {trainer_id} role={role} batch={batch_id} "
+            f"rec={new_rec_id} env={env!r}"
+        )
+        return jsonify({
+            "success":        True,
+            "is_checkout":    False,
+            "time":           now_time,
+            "zoho_record_id": new_rec_id,
+            "trainer_type":   trainer_type,
+        })
+
+    except Exception as e:
+        logger.exception("Unexpected error in /api/post-trainer-attendance")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @app.route("/api/admin/sync-trainers", methods=["POST"])
 @require_session
 @limiter.limit("5 per minute")

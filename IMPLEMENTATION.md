@@ -93,11 +93,11 @@
 ### Phase D — Frontend
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 14 | "Trainer" mode toggle on `static/index.html` — switches camera flow to trainer endpoints | 🔄 In Progress | — |
-| 15 | Batch selection dropdown (shown when trainer assigned to >1 batch) | ⬜ Not Started | — |
-| 16 | Trainer admin panel: "Sync Trainers" button calling `/api/admin/sync-trainers` | ⬜ Not Started | — |
+| 14 | "Trainer" mode toggle on `static/index.html` — switches camera flow to trainer endpoints | ✅ Done | pending |
+| 15 | Batch selection dropdown (shown when trainer assigned to >1 batch) | ✅ Done | pending |
+| 16 | Trainer admin panel: "Sync Trainers" button calling `/api/admin/sync-trainers` | ✅ Done | pending |
 
-**F3 Status: 🔄 In Progress (Phases A/B/C ✅ — Phase D remaining)**
+**F3 Status: ✅ Complete**
 
 ---
 
@@ -129,7 +129,7 @@
 
 ## Build Order
 ```
-F1 ✅ → F2 ✅ → F5 ✅ → F3 (A✅→B✅→C✅→D🔄) → test → push to main
+F1 ✅ → F2 ✅ → F5 ✅ → F3 ✅ → test → push to main
 F7 and F6 are LEAP-only and can run in parallel
 ```
 
@@ -141,6 +141,6 @@ F7 and F6 are LEAP-only and can run in parallel
 | F1 Distance gate | ✅ Complete |
 | F2 Exception flag | ✅ Complete |
 | F5 Placed trainee block | ✅ Complete (Zoho webhook) |
-| F3 Trainer attendance | 🔄 In Progress (Phase D — frontend remaining) |
+| F3 Trainer attendance | ✅ Complete |
 | F7 Trainer dashboards | ⏭️ LEAP-only |
 | F6 Off-site / absence | ⏭️ LEAP-only |

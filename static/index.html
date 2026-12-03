@@ -396,6 +396,72 @@
       width: 100%;
     }
 
+    /* ── Mode tabs ───────────────────────────────────────────────────────────── */
+    .mode-tabs {
+      display: flex;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .mode-tab {
+      flex: 1;
+      padding: 10px 0;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: center;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary, #666);
+      border-bottom: 3px solid transparent;
+      transition: color 0.15s, border-color 0.15s;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .mode-tab.active {
+      color: var(--primary, #1565C0);
+      border-bottom-color: var(--primary, #1565C0);
+    }
+
+    /* ── Batch selection dropdown (trainer multi-batch) ──────────────────────── */
+    #trainer-batch-select-area {
+      display: none;
+      padding: 12px 16px 0;
+    }
+    #trainer-batch-select-area.visible { display: block; }
+    .batch-select-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted, #888);
+      margin-bottom: 6px;
+    }
+    #trainer-batch-select {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 500;
+      margin-bottom: 8px;
+    }
+    #trainer-batch-select:focus { outline: none; border-color: var(--primary, #1565C0); }
+    #btn-confirm-trainer-batch {
+      width: 100%;
+      padding: 10px;
+      background: var(--primary, #1565C0);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #btn-confirm-trainer-batch:disabled { opacity: 0.5; cursor: not-allowed; }
+
     /* ── Bottom bar ──────────────────────────────────────────────────────────── */
     .bottom-bar {
       background: var(--surface);
@@ -693,6 +759,16 @@
   </div>
 </div>
 
+<!-- Mode tabs: Student | Trainer -->
+<div class="mode-tabs" id="mode-tabs">
+  <button class="mode-tab active" id="tab-student" onclick="switchMode('student')">
+    <i class="bi bi-people-fill"></i> Student
+  </button>
+  <button class="mode-tab" id="tab-trainer" onclick="switchMode('trainer')">
+    <i class="bi bi-person-badge-fill"></i> Trainer
+  </button>
+</div>
+
 <!-- Camera -->
 <div class="camera-section">
   <div class="camera-wrap">
@@ -768,6 +844,17 @@
   </div>
 </div>
 
+<!-- Trainer batch selection (shown when trainer has >1 batch) -->
+<div id="trainer-batch-select-area">
+  <div class="batch-select-label">Select the batch you are training now:</div>
+  <select id="trainer-batch-select">
+    <option value="">— Choose batch —</option>
+  </select>
+  <button id="btn-confirm-trainer-batch" onclick="confirmTrainerBatch()" disabled>
+    <i class="bi bi-check-circle"></i> Confirm &amp; Mark Attendance
+  </button>
+</div>
+
 <!-- Message area -->
 <div class="message-area">
   <div class="verify-spinner" id="spinner">
@@ -793,6 +880,9 @@
   </div>
   <button id="btn-refresh-cache" onclick="refreshStudentCache()" title="Refresh student list from database">
     <i class="bi bi-arrow-clockwise"></i> Refresh
+  </button>
+  <button id="btn-sync-trainers" onclick="syncTrainers()" title="Load trainer photos for all ongoing batches" style="display:none;background:transparent;color:var(--text-secondary,#555);border:1.5px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;display:none;align-items:center;gap:6px;min-height:40px;flex-shrink:0;">
+    <i class="bi bi-person-badge"></i> Sync Trainers
   </button>
   <button id="btn-finish" onclick="showFinishModal()">
     <i class="bi bi-clipboard-check"></i> Summary
@@ -1846,6 +1936,32 @@ async function captureAndVerify(cachedImage = null, livenessSessionId = null) {
     if (USER_EMAIL)      body.user_email = USER_EMAIL;
     if (ZOHO_ENV) body.zoho_environment = ZOHO_ENV;
 
+    // Trainer mode: call verify-trainer instead
+    if (_trainerMode) {
+      let trainerResp, trainerData;
+      try {
+        trainerResp = await authFetch('/api/verify-trainer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        trainerData = await trainerResp.json();
+      } catch (_te) {
+        showSpinner(false);
+        showBanner('Network error: ' + _te.message, 'danger');
+        resetForRetry();
+        return;
+      }
+      showSpinner(false);
+      if (!trainerResp.ok && trainerResp.status !== 403) {
+        showBanner(trainerData.error || 'Trainer verification failed.', 'danger');
+        resetForRetry();
+        return;
+      }
+      await handleTrainerVerifyResponse(trainerData, imageData);
+      return;
+    }
+
     const resp = await authFetch('/api/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2009,6 +2125,142 @@ async function postAttendanceHybrid(verifyData, captureImageData = null) {
     confidence:        verifyData.confidence,
     attendance_posted: true,
   });
+}
+
+// ── Trainer mode ──────────────────────────────────────────────────────────────
+let _trainerMode = false;          // true = trainer tab active
+let _pendingTrainerData = null;    // verify-trainer response cached for batch confirm
+
+function switchMode(mode) {
+  _trainerMode = (mode === 'trainer');
+  document.getElementById('tab-student').classList.toggle('active', !_trainerMode);
+  document.getElementById('tab-trainer').classList.toggle('active',  _trainerMode);
+  // Show/hide Sync Trainers button
+  const syncBtn = document.getElementById('btn-sync-trainers');
+  if (syncBtn) syncBtn.style.display = _trainerMode ? 'flex' : 'none';
+  _hideTrainerBatchSelect();
+  resetVerification();
+}
+
+function _hideTrainerBatchSelect() {
+  const area = document.getElementById('trainer-batch-select-area');
+  if (area) area.classList.remove('visible');
+  _pendingTrainerData = null;
+}
+
+function _showTrainerBatchSelect(verifyData, imageData) {
+  _pendingTrainerData = { verifyData, imageData };
+  const area   = document.getElementById('trainer-batch-select-area');
+  const sel    = document.getElementById('trainer-batch-select');
+  const btn    = document.getElementById('btn-confirm-trainer-batch');
+  sel.innerHTML = '<option value="">— Choose batch —</option>';
+  (verifyData.batches || []).forEach(b => {
+    const opt = document.createElement('option');
+    opt.value       = b.id;
+    opt.textContent = b.name + (b.role !== 'trainer' ? ' (' + b.role.replace('_', ' ') + ')' : '');
+    opt.dataset.role = b.role;
+    sel.appendChild(opt);
+  });
+  sel.onchange = () => { btn.disabled = !sel.value; };
+  btn.disabled = true;
+  area.classList.add('visible');
+  showBanner(esc(verifyData.name), 'info', null, 'Select the batch you are currently training.');
+}
+
+async function confirmTrainerBatch() {
+  const sel  = document.getElementById('trainer-batch-select');
+  const batchId = sel.value;
+  if (!batchId || !_pendingTrainerData) return;
+
+  const selectedOpt = sel.options[sel.selectedIndex];
+  const role = selectedOpt.dataset.role || 'trainer';
+
+  _hideTrainerBatchSelect();
+  const { verifyData, imageData } = _pendingTrainerData;
+  const enriched = { ...verifyData, batch_id: batchId, role };
+  await postTrainerAttendance(enriched, imageData);
+}
+
+async function postTrainerAttendance(verifyData, imageData) {
+  activateStep(4);
+  try {
+    const resp = await authFetch('/api/post-trainer-attendance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        trainer_id:       verifyData.trainer_id,
+        batch_id:         verifyData.batch_id,
+        centre_id:        verifyData.centre_id  || '',
+        role:             verifyData.role        || 'trainer',
+        scope_key:        verifyData.scope_key   || _SCOPE_KEY || '',
+        attendance_date:  verifyData.attendance_date || '',
+        is_checkout:      verifyData.is_checkout || false,
+        zoho_record_id:   verifyData.zoho_record_id || '',
+        lat:              _gpsState.lat,
+        lng:              _gpsState.lng,
+        zoho_environment: ZOHO_ENV || '',
+      }),
+    });
+    const result = await resp.json();
+    if (!result.success) throw new Error(result.error || 'Trainer attendance could not be posted.');
+
+    if (verifyData.is_checkout) {
+      showBanner(esc(verifyData.name), 'success',
+        '<i class="bi bi-box-arrow-right"></i>',
+        'Checked out at ' + (result.time || ''));
+    } else {
+      showBanner(esc(verifyData.name), 'success',
+        '<i class="bi bi-person-check-fill"></i>',
+        'Trainer checked in — ' + (verifyData.role !== 'trainer'
+          ? verifyData.role.replace('_', ' ') : 'Trainer') + ' · ' + verifyData.batch_name);
+    }
+    setTimeout(() => resetVerification(), 4500);
+  } catch (err) {
+    console.error('[TrainerAttendance] post failed:', err);
+    showBanner('Trainer attendance failed: ' + err.message, 'danger');
+    resetForRetry();
+  }
+}
+
+async function handleTrainerVerifyResponse(data, imageData) {
+  if (!data.success) {
+    showBanner(data.error || 'Trainer not recognised.', 'danger');
+    resetForRetry();
+    return;
+  }
+  if (data.already_complete) {
+    showBanner(esc(data.name), 'info', null, data.message || 'Already checked in and out today.');
+    setTimeout(() => resetVerification(), 4000);
+    return;
+  }
+  if (data.needs_batch_selection) {
+    _showTrainerBatchSelect(data, imageData);
+    return;
+  }
+  // Single batch — go straight to posting
+  await postTrainerAttendance(data, imageData);
+}
+
+async function syncTrainers() {
+  const btn = document.getElementById('btn-sync-trainers');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Syncing…'; }
+  try {
+    const resp = await authFetch('/api/admin/sync-trainers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ zoho_environment: ZOHO_ENV || '' }),
+    });
+    const result = await resp.json();
+    if (result.success) {
+      alert('✅ ' + (result.message || 'Trainer sync complete.'));
+    } else {
+      alert('❌ Sync failed: ' + (result.error || 'Unknown error'));
+    }
+  } catch (err) {
+    alert('❌ Network error: ' + err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-person-badge"></i> Sync Trainers'; }
+  }
 }
 
 async function doCheckout(verifyData) {
@@ -2222,6 +2474,7 @@ function _fullReset() {
 function resetVerification() {
   state.done = false;
   hideBanner();
+  _hideTrainerBatchSelect();
   resetForRetry();
 }
 
