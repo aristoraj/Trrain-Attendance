@@ -52,17 +52,13 @@
 ---
 
 ## F5 · Exclude placed trainees ("Offer Awaited")
-> Block check-in for trainees whose `trainee_status` is "Offer Awaited". Independent of F1/F2.
+> Block check-in for trainees whose status changes to "Offer Awaited".
 
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 1 | Add `FIELD_TRAINEE_STATUS` and `TRAINEE_STATUS_PLACED = "Offer Awaited"` to `config.py` | ⬜ Not Started | — |
-| 2 | Add `trainee_status TEXT` column to `student_cache` with migration guard | ⬜ Not Started | — |
-| 3 | In student sync / cache-update path, read and persist `trainee_status` | ⬜ Not Started | — |
-| 4 | In `/api/verify`, before face matching, check `trainee_status`; if "Offer Awaited", return 403 with placement message | ⬜ Not Started | — |
-| 5 | In gap-fill / 6am sync, exclude placed trainees from Zoho batch fetch | ⬜ Not Started | — |
+| — | Zoho Creator webhook (same flow as dropout webhook) removes trainee from `student_cache` on status change — face match fails naturally, no code change needed in this repo | ✅ Done | Zoho Creator |
 
-**F5 Status: ⬜ Not Started**
+**F5 Status: ✅ Complete (handled via Zoho Creator webhook)**
 
 ---
 
@@ -127,7 +123,7 @@
 
 ## Build Order
 ```
-F1 ✅ → F2 ✅ → F5 ⬜ → F3 (A→B→C→D) ⬜ → test → push to main
+F1 ✅ → F2 ✅ → F5 ✅ → F3 (A→B→C→D) ⬜ → test → push to main
 F7 and F6 are LEAP-only and can run in parallel
 ```
 
@@ -138,7 +134,7 @@ F7 and F6 are LEAP-only and can run in parallel
 |---------|--------|
 | F1 Distance gate | ✅ Complete |
 | F2 Exception flag | ✅ Complete |
-| F5 Placed trainee block | ⬜ Not Started |
+| F5 Placed trainee block | ✅ Complete (Zoho webhook) |
 | F3 Trainer attendance | ⬜ Not Started |
 | F7 Trainer dashboards | ⏭️ LEAP-only |
 | F6 Off-site / absence | ⏭️ LEAP-only |
