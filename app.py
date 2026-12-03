@@ -2506,6 +2506,7 @@ def verify_trainer():
 
         scope_key_in = (data.get("scope_key") or "").strip() or None
         env          = _resolve_env(data.get("zoho_environment"))
+        user_email   = (data.get("user_email") or "").strip() or request.session_email
 
         # ── 1. Decode image ───────────────────────────────────────────────────
         try:
@@ -2519,8 +2520,15 @@ def verify_trainer():
             return jsonify({"success": False, "error": enc_err or "No face detected."}), 200
 
         # ── 3. Load trainer cache for this scope ──────────────────────────────
+        # Derive scope_key from session centres when the client didn't send one
+        if not scope_key_in and user_email:
+            try:
+                _centres = get_user_centers_cached(user_email, env=env)
+                scope_key_in = _build_scope_key(_centres, env) if _centres else None
+            except Exception as _se:
+                logger.warning(f"verify-trainer: centre lookup failed for {user_email}: {_se}")
         if not scope_key_in:
-            return jsonify({"success": False, "error": "scope_key required for trainer mode."}), 400
+            return jsonify({"success": False, "error": "Could not determine your scope. Please contact admin."}), 400
 
         with _trainer_caches_lock:
             tcache = _trainer_scope_caches.get(scope_key_in)
