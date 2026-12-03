@@ -599,6 +599,26 @@ async function clearTrainerToday() {
   }
 }
 
+async function syncTrainersForce() {
+  const btn = document.getElementById('btn-sync-trainers-force');
+  const msg = document.getElementById('sync-trainers-force-result');
+  const env = document.getElementById('sync-trainer-env').value;
+  btn.disabled = true; btn.textContent = '⏳ Syncing…';
+  msg.style.cssText = 'color:#94a3b8';
+  msg.textContent = 'Syncing trainers… this may take a minute if photos need encoding.';
+  try {
+    const d = await api('/sync-trainers-force', { method: 'POST', body: JSON.stringify({ zoho_environment: env }) });
+    if (!d) return;
+    msg.style.cssText = 'color:#16a34a;font-weight:600';
+    msg.textContent = '✓ ' + (d.message || 'Done.');
+  } catch(e) {
+    msg.style.cssText = 'color:#dc2626';
+    msg.textContent = '✗ ' + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = '⟳ Sync Trainers';
+  }
+}
+
 async function syncCentreGPS() {
   const btn = document.getElementById('btn-sync-gps');
   const msg = document.getElementById('cen-sync-msg');
@@ -942,6 +962,28 @@ function renderToolsTab() {
         </p>
         <button class="btn-search" id="btn-sync-student-centres" onclick="syncStudentCentres()" style="background:#7c3aed">⟳ Sync Student Centres</button>
         <div id="sync-student-centres-result" style="margin-top:16px;font-size:13px"></div>
+      </div>
+
+      <!-- Sync Trainers -->
+      <div class="card" style="padding:24px">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+          <span style="font-size:18px">👤</span>
+          <h3 style="font-size:15px;font-weight:700">Sync Trainers to DB</h3>
+        </div>
+        <p style="font-size:13px;color:#64748b;margin-bottom:14px;line-height:1.6">
+          Fetches all ongoing batch trainers from Zoho, upserts metadata into
+          <code>trainer_cache</code>, encodes photos, and reloads in-memory caches.
+          Use this to test multi-batch trainer flows without waiting for the nightly scheduler.
+        </p>
+        <div class="fg" style="margin-bottom:14px">
+          <label>Environment</label>
+          <select id="sync-trainer-env" style="max-width:200px">
+            <option value="">Production</option>
+            <option value="development">Development</option>
+          </select>
+        </div>
+        <button class="btn-search" id="btn-sync-trainers-force" onclick="syncTrainersForce()" style="background:#2563eb">⟳ Sync Trainers</button>
+        <div id="sync-trainers-force-result" style="margin-top:16px;font-size:13px"></div>
       </div>
 
       <!-- Clear Student Attendance Today -->

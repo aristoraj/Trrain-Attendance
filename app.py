@@ -567,6 +567,44 @@ def _inject_or_update_student_in_caches(student: dict, centre_id: str = None) ->
     return injected, updated
 
 
+def _inject_or_update_trainer_in_caches(trainer_id: str, name: str, centre_id: str, encoding) -> tuple:
+    """
+    Insert or update a single trainer's embedding in all warm in-memory trainer
+    scope caches that contain the given centre_id. Mirrors the student equivalent.
+    Returns (injected, updated) counts.
+    """
+    import numpy as np
+    injected = 0
+    updated  = 0
+    with _trainer_caches_lock:
+        for scope_key, fc in _trainer_scope_caches.items():
+            if centre_id:
+                parts = scope_key.split(":")
+                try:
+                    c_idx      = parts.index("C")
+                    ids_in_scope = set(parts[c_idx + 1].split(","))
+                except (ValueError, IndexError):
+                    continue
+                if centre_id not in ids_in_scope:
+                    continue
+            trainers = fc.get()
+            if trainers is None:
+                continue
+            found = False
+            for t in trainers:
+                if t["id"] == trainer_id:
+                    t["encodings"] = [encoding]
+                    t["name"]      = name
+                    found = True
+                    updated += 1
+                    break
+            if not found:
+                trainers.append({"id": trainer_id, "name": name, "centre_id": centre_id, "encodings": [encoding]})
+                injected += 1
+            fc.set(trainers)
+    return injected, updated
+
+
 def get_students_cached(centers: list = None, env: str = "") -> list:
     cache = _get_cache(centers=centers, env=env)
     students = cache.get()
@@ -1943,6 +1981,110 @@ def webhook_student_update():
     return jsonify({"success": True, "message": "Encoding started"}), 200
 
 
+# ─── Trainer-update webhook ────────────────────────────────────────────────────
+
+@app.route("/api/webhook/trainer-update", methods=["POST"])
+def webhook_trainer_update():
+    """
+    Called by a Zoho Creator Deluge workflow whenever a Trainer record is
+    created or its photo is updated. Re-downloads the trainer's photo, re-encodes
+    the face, updates trainer_cache in the local DB, and injects/patches the
+    trainer in all warm in-memory scope caches — no full reload needed.
+
+    Deluge snippet (On Add / On Edit — Trainer form):
+
+        try
+        {
+            body = {
+                "trainer_id": input.ID.toString(),
+                "centre_id":  input.Centre.ID.toString()
+            };
+            webhookUrl = "https://trrain-attendance.onrender.com/api/webhook/trainer-update";
+            if(thisapp.environment.linkname == "development")
+            {
+                webhookUrl = "https://trrain-attendance-1.onrender.com/api/webhook/trainer-update";
+            }
+            response = invokeurl
+            [
+                url :webhookUrl
+                type :POST
+                body:body.toString()
+                headers:{"X-Webhook-Secret":"<ADMIN_SECRET>","environment":thisapp.environment.linkname}
+            ];
+        }   catch (e)
+        {
+            insert into Logs
+            [
+                Added_User=zoho.loginuser
+                Exception=e.tostring()
+                Module="Face Recognition Attendance Trainer ID " + input.ID
+            ];
+        }
+
+    Auth: pass ADMIN_SECRET in X-Webhook-Secret request header only.
+    """
+    secret = request.headers.get("X-Webhook-Secret") or request.args.get("secret", "")
+    if not _hmac.compare_digest(secret, ADMIN_SECRET):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    body       = request.get_json(force=True) or {}
+    trainer_id = (body.get("trainer_id") or body.get("ID") or "").strip()
+    centre_id  = (body.get("centre_id") or "").strip() or None
+    env        = _resolve_env(
+        body.get("zoho_environment") or body.get("environment") or
+        request.args.get("zoho_environment") or request.args.get("environment") or
+        request.headers.get("environment") or ""
+    )
+
+    if not trainer_id:
+        return jsonify({"error": "trainer_id is required"}), 400
+
+    # Cooldown: skip if this trainer was encoded within the last 10 min to avoid
+    # infinite loop if our own DB update somehow triggers Zoho On Edit again.
+    now = time.time()
+    _cooldown_key = f"trainer:{trainer_id}"
+    with _webhook_cooldowns_lock:
+        last = _webhook_cooldowns.get(_cooldown_key, 0)
+        if now - last < _WEBHOOK_COOLDOWN:
+            logger.info(
+                f"[TrainerWebhook] Skipping {trainer_id} — encoded {int(now - last)}s ago (cooldown)"
+            )
+            return jsonify({"success": True, "message": "Skipped (cooldown)"}), 200
+        _webhook_cooldowns[_cooldown_key] = now
+
+    logger.info(
+        f"[TrainerWebhook] Encoding trainer {trainer_id} "
+        f"(centre={centre_id or 'unknown'}, env={env or 'production'})"
+    )
+
+    def _background_encode_trainer():
+        encoding, det_score, err = zoho.download_trainer_photo(trainer_id, env=env)
+        if encoding is None:
+            logger.warning(f"[TrainerWebhook BG] No face found for trainer {trainer_id}: {err}")
+            return
+        att_queue.save_trainer_embedding(trainer_id, encoding)
+        name = ""
+        centre_id_resolved = centre_id or ""
+        try:
+            info = att_queue.get_trainer_info(trainer_id)
+            if info:
+                name = info.get("name", "")
+                if not centre_id:
+                    centre_id_resolved = info.get("centre_id", "")
+        except Exception:
+            pass
+        injected, updated = _inject_or_update_trainer_in_caches(
+            trainer_id, name, centre_id_resolved, encoding
+        )
+        logger.info(
+            f"[TrainerWebhook BG] '{name}' ({trainer_id}) re-encoded — "
+            f"det_score={det_score:.3f}, {injected} scope(s) injected, {updated} scope(s) patched"
+        )
+
+    threading.Thread(target=_background_encode_trainer, daemon=True).start()
+    return jsonify({"success": True, "message": "Trainer encoding started"}), 200
+
+
 @app.route("/api/webhook/feature-access-changed", methods=["POST"])
 @limiter.limit("10 per minute")
 def webhook_feature_access_changed():
@@ -3077,6 +3219,81 @@ def admin_sync_trainers():
     except Exception as e:
         logger.exception("Unexpected error in /api/admin/sync-trainers")
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/admin/sync-trainers-force", methods=["POST"])
+@limiter.limit("5 per minute")
+def api_admin_sync_trainers_force():
+    """
+    Admin-panel endpoint (uses X-Webhook-Secret, not session cookie) to force a
+    full trainer metadata + photo sync for all batch_status scopes.
+    Equivalent to what the nightly scheduler does for trainers.
+    """
+    err = _admin_auth()
+    if err:
+        return err
+
+    data = request.get_json(force=True, silent=True) or {}
+    env_param = _resolve_env(data.get("zoho_environment", ""))
+
+    total_upserted = total_encoded = total_failed = 0
+    for scope_key in att_queue.get_all_batch_status_scopes():
+        centres, sk_env = _parse_scope_key(scope_key)
+        if not centres:
+            continue
+        # Match the requested env — empty string means production
+        if sk_env != env_param:
+            continue
+        try:
+            batch_info: list = []
+            zoho.get_ongoing_batch_ids(centres, env=sk_env, batch_info_out=batch_info)
+            if batch_info:
+                result = zoho.sync_trainers_for_scope(
+                    batch_info, scope_key, att_queue, env=sk_env, encode=True
+                )
+                total_upserted += result.get("upserted", 0)
+                total_encoded  += result.get("encoded",  0)
+                total_failed   += result.get("failed",   0)
+        except Exception as _te:
+            logger.warning(f"[AdminSyncTrainersForce] scope={scope_key!r}: {_te}")
+
+    # Reload in-memory trainer caches from DB
+    import numpy as np
+    with _trainer_caches_lock:
+        for scope_key in att_queue.get_all_trainer_scopes():
+            rows = att_queue.load_trainers_from_db(scope_key)
+            trainers = []
+            for r in rows:
+                if r.get("embedding") is not None:
+                    try:
+                        arr = np.frombuffer(r["embedding"], dtype=np.float32)
+                        trainers.append({
+                            "id":        r["trainer_id"],
+                            "name":      r["name"],
+                            "centre_id": r.get("centre_id", ""),
+                            "encodings": [arr],
+                        })
+                    except Exception:
+                        pass
+            fc = FaceCache(ttl=CACHE_TTL_SECONDS)
+            fc.set(trainers)
+            _trainer_scope_caches[scope_key] = fc
+
+    logger.info(
+        f"[AdminSyncTrainersForce] upserted={total_upserted}, encoded={total_encoded}, "
+        f"failed={total_failed}, env={env_param or 'production'}"
+    )
+    return jsonify({
+        "success":  True,
+        "upserted": total_upserted,
+        "encoded":  total_encoded,
+        "failed":   total_failed,
+        "message":  (
+            f"Synced {total_upserted} trainer slot(s), "
+            f"encoded {total_encoded} photo(s)"
+            + (f", {total_failed} failed" if total_failed else "") + "."
+        ),
+    })
 
 
 # ─── Attendance posting — primary server path ────────────────────────────────

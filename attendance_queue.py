@@ -3279,6 +3279,17 @@ class AttendanceQueue:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_trainer_info(self, trainer_id: str) -> dict | None:
+        """Return one trainer_cache row for this trainer_id regardless of scope, or None."""
+        with self._db() as conn:
+            row = conn.execute(
+                self._q(
+                    "SELECT name, centre_id FROM trainer_cache WHERE trainer_id=? LIMIT 1"
+                ),
+                (trainer_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
     def get_trainers_missing_embedding(self, scope_key: str = None) -> list:
         """Return trainer_ids (distinct) missing a usable embedding for a scope (or globally).
 
