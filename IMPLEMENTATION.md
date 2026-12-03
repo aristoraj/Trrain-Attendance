@@ -68,30 +68,36 @@
 ### Phase A — Data model
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 1 | Add `FIELD_TRAINER_ID`, `FIELD_TRAINER_NAME`, `FIELD_TRAINER_PHOTO`, `FIELD_CO_TRAINER_ID`, `FIELD_CO_TRAINER_NAME` to `config.py` | ⬜ Not Started | — |
-| 2 | Create `trainer_cache` table: `trainer_id PK, name, batch_id, role (trainer/co-trainer), embedding BLOB, has_embedding INT, updated_at` | ⬜ Not Started | — |
-| 3 | Create `trainer_checkin` table: `id, trainer_id, batch_id, checkin_time, checkout_time, checkin_lat, checkin_lng` | ⬜ Not Started | — |
+| 1 | 8 trainer constants added to `config.py` (env vars for form/report names, field names) | ✅ Done | pending |
+| 2 | `trainer_cache` table: PK(trainer_id, batch_id), embedding BLOB, has_embedding, role, scope_key, centre_id | ✅ Done | pending |
+| 3 | `trainer_checkin` table: UNIQUE(trainer_id, batch_id, attendance_date), checkin/checkout lat/lng/dist, zoho_record_id | ✅ Done | pending |
 
 ### Phase B — Sync
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 4 | Add `get_trainers_for_batch(batch_id)` to `zoho_api.py` — fetches trainer + co-trainer from LEAP batch record | ⬜ Not Started | — |
-| 5 | Add `sync_trainers()` function that runs alongside existing student sync, populating `trainer_cache` | ⬜ Not Started | — |
-| 6 | Add `save_trainer_embedding()` to `attendance_queue.py`, mirroring `save_local_embedding()` | ⬜ Not Started | — |
+| 4 | `_parse_trainer_lookup()` in `zoho_api.py` — handles single dict or list from Zoho multi-select fields | ✅ Done | pending |
+| 5 | `batch_info_out` extended with trainers/co_trainer_1/co_trainer_2 in both loops of `get_ongoing_batch_ids()` | ✅ Done | pending |
+| 6 | `sync_trainers_for_scope()` — upserts all 3 trainer slots; optionally downloads & encodes photos | ✅ Done | pending |
+| 7 | 12 DB helpers in `attendance_queue.py`: upsert, save embedding, load, get batches, checkin/checkout CRUD | ✅ Done | pending |
+| 8 | `_trainer_scope_caches` dict + `_restore_trainer_caches_from_db()` wired to staggered startup in `app.py` | ✅ Done | pending |
+| 9 | 2am `_run_batch_sync_inner()` calls `sync_trainers_for_scope` with `encode=False` to refresh metadata | ✅ Done | pending |
+| 10 | 6 Zoho API helpers: `download_trainer_photo`, `post_trainer_attendance`, `patch_trainer_attendance`, `get_trainer_attendance_today`, `upload_trainer_checkin_photo` | ✅ Done | pending |
 
-### Phase C — Face matching & check-in
+### Phase C — Backend endpoints
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 7 | Add `/api/verify-trainer` endpoint in `app.py` — same flow as `/api/verify` but matches against `trainer_cache` and writes to `trainer_checkin` | ⬜ Not Started | — |
-| 8 | Respect F1/F2 distance gate for trainers too | ⬜ Not Started | — |
+| 11 | `POST /api/verify-trainer` — face match, F1 GPS gate, single-batch or multi-batch response | ✅ Done | pending |
+| 12 | `POST /api/record-trainer-checkin` — log to trainer_checkin, upload live-capture JPEG | ✅ Done | pending |
+| 13 | `POST /api/admin/sync-trainers` — admin button: fetch all batches, encode missing photos, reload in-memory cache | ✅ Done | pending |
 
 ### Phase D — Frontend
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 9 | Add "Trainer" mode toggle on `static/index.html`; when selected, POST goes to `/api/verify-trainer` | ⬜ Not Started | — |
-| 10 | Add trainer admin view: list of trainers per batch, enrolment status, re-enrol option | ⬜ Not Started | — |
+| 14 | "Trainer" mode toggle on `static/index.html` — switches camera flow to trainer endpoints | 🔄 In Progress | — |
+| 15 | Batch selection dropdown (shown when trainer assigned to >1 batch) | ⬜ Not Started | — |
+| 16 | Trainer admin panel: "Sync Trainers" button calling `/api/admin/sync-trainers` | ⬜ Not Started | — |
 
-**F3 Status: ⬜ Not Started**
+**F3 Status: 🔄 In Progress (Phases A/B/C ✅ — Phase D remaining)**
 
 ---
 
@@ -123,7 +129,7 @@
 
 ## Build Order
 ```
-F1 ✅ → F2 ✅ → F5 ✅ → F3 (A→B→C→D) ⬜ → test → push to main
+F1 ✅ → F2 ✅ → F5 ✅ → F3 (A✅→B✅→C✅→D🔄) → test → push to main
 F7 and F6 are LEAP-only and can run in parallel
 ```
 
@@ -135,6 +141,6 @@ F7 and F6 are LEAP-only and can run in parallel
 | F1 Distance gate | ✅ Complete |
 | F2 Exception flag | ✅ Complete |
 | F5 Placed trainee block | ✅ Complete (Zoho webhook) |
-| F3 Trainer attendance | ⬜ Not Started |
+| F3 Trainer attendance | 🔄 In Progress (Phase D — frontend remaining) |
 | F7 Trainer dashboards | ⏭️ LEAP-only |
 | F6 Off-site / absence | ⏭️ LEAP-only |

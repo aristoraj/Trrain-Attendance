@@ -1251,6 +1251,8 @@ class AttendanceQueue:
             self._create_checkin_photos_table(conn)
             self._create_spoof_attempts_table(conn)
             self._create_spoof_blocks_table(conn)
+            self._create_trainer_cache_table(conn)
+            self._create_trainer_checkin_table(conn)
             # Drop financial_year_master if it exists from a prior deployment
             conn.execute("DROP TABLE IF EXISTS financial_year_master")
 
@@ -3047,3 +3049,290 @@ class AttendanceQueue:
                 f"Queue: #{rec_id} attempt {new_attempts}/{MAX_ATTEMPTS}, "
                 f"retry in {delay}s — {error[:100]}"
             )
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # F3 — Trainer cache + trainer check-in
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def _create_trainer_cache_table(self, conn):
+        blob_type = "BYTEA" if self._is_postgres else "BLOB"
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS trainer_cache (
+                trainer_id    TEXT NOT NULL,
+                batch_id      TEXT NOT NULL,
+                scope_key     TEXT NOT NULL DEFAULT '',
+                name          TEXT NOT NULL DEFAULT '',
+                role          TEXT NOT NULL DEFAULT 'trainer',
+                centre_id     TEXT NOT NULL DEFAULT '',
+                embedding     {blob_type},
+                has_embedding INTEGER NOT NULL DEFAULT 0,
+                updated_at    TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (trainer_id, batch_id)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tc_scope "
+            "ON trainer_cache(scope_key)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tc_trainer "
+            "ON trainer_cache(trainer_id)"
+        )
+
+    def _create_trainer_checkin_table(self, conn):
+        serial = "BIGSERIAL" if self._is_postgres else "INTEGER"
+        autoincrement = "" if self._is_postgres else "AUTOINCREMENT"
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS trainer_checkin (
+                id              {serial} PRIMARY KEY {autoincrement},
+                trainer_id      TEXT NOT NULL,
+                batch_id        TEXT NOT NULL,
+                scope_key       TEXT NOT NULL DEFAULT '',
+                attendance_date TEXT NOT NULL,
+                checkin_time    TEXT,
+                checkout_time   TEXT,
+                checkin_lat     REAL,
+                checkin_lng     REAL,
+                checkout_lat    REAL,
+                checkout_lng    REAL,
+                checkin_dist_m  REAL,
+                checkout_dist_m REAL,
+                zoho_record_id  TEXT,
+                status          TEXT NOT NULL DEFAULT 'PENDING',
+                updated_at      TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tci_unique "
+            "ON trainer_checkin(trainer_id, batch_id, attendance_date)"
+        )
+
+    def upsert_trainer_in_cache(
+        self,
+        trainer_id: str,
+        batch_id: str,
+        scope_key: str,
+        name: str,
+        role: str,
+        centre_id: str,
+        embedding=None,
+    ) -> None:
+        """Insert or update a trainer-batch row. Preserves existing embedding if none provided."""
+        import numpy as np
+        now = datetime.now().isoformat()
+        emb_bytes = None
+        if embedding is not None:
+            arr = np.asarray(embedding, dtype=np.float32)
+            emb_bytes = arr.tobytes()
+        with self._db() as conn:
+            if emb_bytes is not None:
+                conn.execute(self._q("""
+                    INSERT INTO trainer_cache
+                        (trainer_id, batch_id, scope_key, name, role, centre_id,
+                         embedding, has_embedding, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    ON CONFLICT(trainer_id, batch_id) DO UPDATE
+                        SET scope_key=excluded.scope_key,
+                            name=excluded.name,
+                            role=excluded.role,
+                            centre_id=excluded.centre_id,
+                            embedding=excluded.embedding,
+                            has_embedding=1,
+                            updated_at=excluded.updated_at
+                """), (trainer_id, batch_id, scope_key, name, role, centre_id, emb_bytes, now))
+            else:
+                conn.execute(self._q("""
+                    INSERT INTO trainer_cache
+                        (trainer_id, batch_id, scope_key, name, role, centre_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(trainer_id, batch_id) DO UPDATE
+                        SET scope_key=excluded.scope_key,
+                            name=excluded.name,
+                            role=excluded.role,
+                            centre_id=excluded.centre_id,
+                            updated_at=excluded.updated_at
+                """), (trainer_id, batch_id, scope_key, name, role, centre_id, now))
+
+    def save_trainer_embedding(self, trainer_id: str, embedding) -> None:
+        """Save/update embedding for all rows of this trainer_id across all batches."""
+        import numpy as np
+        arr = np.asarray(embedding, dtype=np.float32)
+        emb_bytes = arr.tobytes()
+        now = datetime.now().isoformat()
+        with self._db() as conn:
+            conn.execute(
+                self._q(
+                    "UPDATE trainer_cache SET embedding=?, has_embedding=1, updated_at=? "
+                    "WHERE trainer_id=?"
+                ),
+                (emb_bytes, now, trainer_id),
+            )
+
+    def load_trainers_from_db(self, scope_key: str) -> list:
+        """
+        Return one entry per trainer_id for face matching.
+        Returns list of dicts: {trainer_id, name, centre_id, embedding (bytes)}.
+        Deduplicates by trainer_id keeping the most-recently-updated row.
+        """
+        with self._db() as conn:
+            rows = conn.execute(
+                self._q(
+                    "SELECT trainer_id, name, centre_id, embedding "
+                    "FROM trainer_cache "
+                    "WHERE scope_key=? AND has_embedding=1 AND embedding IS NOT NULL "
+                    "ORDER BY updated_at DESC"
+                ),
+                (scope_key,),
+            ).fetchall()
+        seen = set()
+        result = []
+        for r in rows:
+            tid = r["trainer_id"]
+            if tid not in seen:
+                seen.add(tid)
+                result.append({
+                    "trainer_id": tid,
+                    "name":       r["name"],
+                    "centre_id":  r["centre_id"],
+                    "embedding":  bytes(r["embedding"]),
+                })
+        return result
+
+    def get_trainer_batches(self, trainer_id: str, scope_key: str) -> list:
+        """Return all batch rows for a trainer in this scope."""
+        with self._db() as conn:
+            rows = conn.execute(
+                self._q(
+                    "SELECT batch_id, name, role, centre_id "
+                    "FROM trainer_cache WHERE trainer_id=? AND scope_key=?"
+                ),
+                (trainer_id, scope_key),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_trainers_missing_embedding(self, scope_key: str = None) -> list:
+        """Return trainer_ids (distinct) with has_embedding=0 for a scope (or globally)."""
+        with self._db() as conn:
+            if scope_key:
+                rows = conn.execute(
+                    self._q(
+                        "SELECT DISTINCT trainer_id FROM trainer_cache "
+                        "WHERE scope_key=? AND has_embedding=0"
+                    ),
+                    (scope_key,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT DISTINCT trainer_id FROM trainer_cache WHERE has_embedding=0"
+                ).fetchall()
+        return [r["trainer_id"] for r in rows]
+
+    def get_trainer_checkin_today(self, trainer_id: str, batch_id: str, date_str: str) -> dict | None:
+        """Return existing check-in row for this trainer+batch on date_str, or None."""
+        with self._db() as conn:
+            row = conn.execute(
+                self._q(
+                    "SELECT * FROM trainer_checkin "
+                    "WHERE trainer_id=? AND batch_id=? AND attendance_date=? "
+                    "LIMIT 1"
+                ),
+                (trainer_id, batch_id, date_str),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_trainer_checkin(
+        self,
+        trainer_id: str,
+        batch_id: str,
+        scope_key: str,
+        attendance_date: str,
+        checkin_time: str,
+        checkin_lat: float = None,
+        checkin_lng: float = None,
+        checkin_dist_m: float = None,
+    ) -> None:
+        """Insert a new trainer check-in; silently ignores if already exists."""
+        now = datetime.now().isoformat()
+        with self._db() as conn:
+            if self._is_postgres:
+                conn.execute(self._q("""
+                    INSERT INTO trainer_checkin
+                        (trainer_id, batch_id, scope_key, attendance_date,
+                         checkin_time, checkin_lat, checkin_lng, checkin_dist_m,
+                         status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                    ON CONFLICT(trainer_id, batch_id, attendance_date) DO NOTHING
+                """), (trainer_id, batch_id, scope_key, attendance_date,
+                       checkin_time, checkin_lat, checkin_lng, checkin_dist_m, now))
+            else:
+                conn.execute(self._q("""
+                    INSERT OR IGNORE INTO trainer_checkin
+                        (trainer_id, batch_id, scope_key, attendance_date,
+                         checkin_time, checkin_lat, checkin_lng, checkin_dist_m,
+                         status, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                """), (trainer_id, batch_id, scope_key, attendance_date,
+                       checkin_time, checkin_lat, checkin_lng, checkin_dist_m, now))
+
+    def save_trainer_checkout(
+        self,
+        trainer_id: str,
+        batch_id: str,
+        attendance_date: str,
+        checkout_time: str,
+        checkout_lat: float = None,
+        checkout_lng: float = None,
+        checkout_dist_m: float = None,
+    ) -> None:
+        """Update checkout fields for an existing trainer check-in row."""
+        now = datetime.now().isoformat()
+        with self._db() as conn:
+            conn.execute(
+                self._q(
+                    "UPDATE trainer_checkin "
+                    "SET checkout_time=?, checkout_lat=?, checkout_lng=?, "
+                    "    checkout_dist_m=?, updated_at=? "
+                    "WHERE trainer_id=? AND batch_id=? AND attendance_date=?"
+                ),
+                (checkout_time, checkout_lat, checkout_lng, checkout_dist_m, now,
+                 trainer_id, batch_id, attendance_date),
+            )
+
+    def save_trainer_zoho_record_id(
+        self,
+        trainer_id: str,
+        batch_id: str,
+        attendance_date: str,
+        zoho_record_id: str,
+        status: str = "POSTED",
+    ) -> None:
+        """Update zoho_record_id after a successful Zoho POST."""
+        now = datetime.now().isoformat()
+        with self._db() as conn:
+            conn.execute(
+                self._q(
+                    "UPDATE trainer_checkin "
+                    "SET zoho_record_id=?, status=?, updated_at=? "
+                    "WHERE trainer_id=? AND batch_id=? AND attendance_date=?"
+                ),
+                (zoho_record_id, status, now, trainer_id, batch_id, attendance_date),
+            )
+
+    def remove_trainers_by_batch(self, batch_id: str, scope_key: str) -> int:
+        """Delete trainer_cache rows for a completed batch. Returns count deleted."""
+        with self._db() as conn:
+            cur = conn.execute(
+                self._q(
+                    "DELETE FROM trainer_cache WHERE batch_id=? AND scope_key=?"
+                ),
+                (batch_id, scope_key),
+            )
+        return cur.rowcount if hasattr(cur, "rowcount") else 0
+
+    def get_all_trainer_scopes(self) -> list:
+        """Return distinct scope_keys present in trainer_cache."""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT scope_key FROM trainer_cache WHERE scope_key != ''"
+            ).fetchall()
+        return [r["scope_key"] for r in rows]

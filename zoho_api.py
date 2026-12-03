@@ -31,6 +31,9 @@ from config import (
     FIELD_CHECK_IN, FIELD_CHECK_OUT, FIELD_ATT_ACTION,
     FIELD_ATT_CHECKIN_LAT, FIELD_ATT_CHECKIN_LNG,
     FIELD_ATT_CHECKOUT_LAT, FIELD_ATT_CHECKOUT_LNG,
+    FIELD_BATCH_TRAINERS, FIELD_BATCH_CO_TRAINER_1, FIELD_BATCH_CO_TRAINER_2,
+    ZOHO_TRAINERS_REPORT, ZOHO_TRAINER_ATTENDANCE_FORM, ZOHO_TRAINER_ATTENDANCE_REPORT,
+    FIELD_TRAINER_PHOTO,
 )
 from face_utils import encode_face_from_bytes, embedding_to_json, json_to_embedding
 
@@ -207,6 +210,24 @@ class ZohoCreatorAPI:
 
     # ─── Batches ───────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _parse_trainer_lookup(val) -> list:
+        """Normalise Trainers/CoTrainer1/CoTrainer2 lookup values to [{id, name}]."""
+        if not val:
+            return []
+        if isinstance(val, dict):
+            tid = str(val.get("ID") or "").strip()
+            return [{"id": tid, "name": str(val.get("display_value") or "").strip()}] if tid else []
+        if isinstance(val, list):
+            out = []
+            for t in val:
+                if isinstance(t, dict):
+                    tid = str(t.get("ID") or "").strip()
+                    if tid:
+                        out.append({"id": tid, "name": str(t.get("display_value") or "").strip()})
+            return out
+        return []
+
     def get_ongoing_batch_ids(self, centers: list, env: str = "",
                               batch_names_out: list = None,
                               batch_info_out: list = None) -> list[str]:
@@ -287,6 +308,10 @@ class ZohoCreatorAPI:
                                 "start_date":     str(rec.get(FIELD_BATCH_START_DATE) or ""),
                                 "end_date":       str(rec.get(FIELD_BATCH_END_DATE) or ""),
                                 "exception_flag": _exc,
+                                "centre_id":      c_id,
+                                "trainers":       _parse_trainer_lookup(rec.get(FIELD_BATCH_TRAINERS)),
+                                "co_trainer_1":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_1)),
+                                "co_trainer_2":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_2)),
                             })
 
             if len(records) < 200:
@@ -358,6 +383,10 @@ class ZohoCreatorAPI:
                                         "start_date":     str(rec.get(FIELD_BATCH_START_DATE) or ""),
                                         "end_date":       str(rec.get(FIELD_BATCH_END_DATE) or ""),
                                         "exception_flag": _exc2,
+                                        "centre_id":      c_id,
+                                        "trainers":       _parse_trainer_lookup(rec.get(FIELD_BATCH_TRAINERS)),
+                                        "co_trainer_1":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_1)),
+                                        "co_trainer_2":   _parse_trainer_lookup(rec.get(FIELD_BATCH_CO_TRAINER_2)),
                                     })
 
                 if len(records) < 200:
@@ -1710,3 +1739,131 @@ class ZohoCreatorAPI:
             return {"connected": resp.status_code == 200, "status_code": resp.status_code}
         except Exception as e:
             return {"connected": False, "error": str(e)}
+
+    # ─── F3 Trainer ────────────────────────────────────────────────────────────
+
+    def download_trainer_photo(self, trainer_id: str, env: str = ""):
+        """
+        Download and encode the trainer's photo from All_Trainers.
+        Returns (encoding, det_score, err) — same shape as _download_and_encode.
+        """
+        url = f"{self._base_url}/report/{ZOHO_TRAINERS_REPORT}/{trainer_id}/{FIELD_TRAINER_PHOTO}/download"
+        return self._download_and_encode(url, env=env)
+
+    def sync_trainers_for_scope(
+        self,
+        batch_info: list,
+        scope_key: str,
+        att_queue,
+        env: str = "",
+        encode: bool = True,
+    ) -> dict:
+        """
+        Upsert trainer rows from batch_info into trainer_cache; optionally encode photos.
+
+        batch_info: list of dicts from get_ongoing_batch_ids(batch_info_out=...)
+        Returns {upserted, encoded, failed}.
+        """
+        upserted = encoded = failed = 0
+        for batch in batch_info:
+            bid        = batch["id"]
+            centre_id  = batch.get("centre_id", "")
+            # Collect all trainer slots: (trainer_id, name, role)
+            slots = []
+            for t in batch.get("trainers", []):
+                if t.get("id"):
+                    slots.append((t["id"], t.get("name", ""), "trainer"))
+            for t in batch.get("co_trainer_1", []):
+                if t.get("id"):
+                    slots.append((t["id"], t.get("name", ""), "co_trainer_1"))
+            for t in batch.get("co_trainer_2", []):
+                if t.get("id"):
+                    slots.append((t["id"], t.get("name", ""), "co_trainer_2"))
+
+            for tid, tname, role in slots:
+                att_queue.upsert_trainer_in_cache(
+                    trainer_id=tid, batch_id=bid, scope_key=scope_key,
+                    name=tname, role=role, centre_id=centre_id,
+                )
+                upserted += 1
+
+        if encode:
+            missing = att_queue.get_trainers_missing_embedding(scope_key)
+            for tid in missing:
+                try:
+                    encoding, det_score, err = self.download_trainer_photo(tid, env=env)
+                    if encoding is not None:
+                        att_queue.save_trainer_embedding(tid, encoding)
+                        encoded += 1
+                        logger.info(
+                            f"[TrainerSync] Encoded photo for trainer {tid} "
+                            f"(det_score={det_score:.3f})"
+                        )
+                    else:
+                        failed += 1
+                        logger.warning(f"[TrainerSync] No face in photo for trainer {tid}: {err}")
+                except Exception as e:
+                    failed += 1
+                    logger.warning(f"[TrainerSync] Photo encode failed for trainer {tid}: {e}")
+
+        logger.info(
+            f"[TrainerSync] scope={scope_key!r} — "
+            f"upserted={upserted}, encoded={encoded}, failed={failed}"
+        )
+        return {"upserted": upserted, "encoded": encoded, "failed": failed}
+
+    def post_trainer_attendance(self, payload: dict, env: str = "") -> dict:
+        """POST a new trainer attendance record. Returns the Zoho response dict."""
+        url  = f"{self._base_url}/form/{ZOHO_TRAINER_ATTENDANCE_FORM}"
+        body = {"data": payload}
+        resp = self._request("post", url, env=env, json=body, timeout=20)
+        resp.raise_for_status()
+        return resp.json()
+
+    def patch_trainer_attendance(self, record_id: str, payload: dict, env: str = "") -> dict:
+        """PATCH an existing trainer attendance record (e.g. checkout)."""
+        url  = f"{self._base_url}/report/{ZOHO_TRAINER_ATTENDANCE_REPORT}/{record_id}"
+        body = {"data": payload}
+        resp = self._request("patch", url, env=env, json=body, timeout=20)
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_trainer_attendance_today(
+        self, trainer_id: str, batch_id: str, date_str: str, env: str = ""
+    ) -> dict | None:
+        """Return existing trainer attendance record for trainer+batch on date_str, or None."""
+        url      = f"{self._base_url}/report/{ZOHO_TRAINER_ATTENDANCE_REPORT}"
+        criteria = f'(Attendance_Date=="{date_str}")&&(Trainer.ID=="{trainer_id}")&&(Batches.ID=="{batch_id}")'
+        try:
+            resp = self._request(
+                "get", url, env=env,
+                params={"criteria": criteria, "limit": 1},
+                timeout=15,
+            )
+            if resp.status_code != 200:
+                return None
+            records = resp.json().get("data", [])
+            return records[0] if records else None
+        except Exception as e:
+            logger.warning(f"[TrainerAtt] Record lookup failed: {e}")
+            return None
+
+    def upload_trainer_checkin_photo(
+        self, record_id: str, jpeg_bytes: bytes, env: str = ""
+    ) -> bool:
+        """Attach the live-capture JPEG to the trainer attendance record."""
+        import io
+        url = (
+            f"{self._base_url}/report/{ZOHO_TRAINER_ATTENDANCE_REPORT}"
+            f"/{record_id}/Live_Captured_Image/upload"
+        )
+        try:
+            resp = self._request(
+                "post", url, env=env,
+                files={"file": ("capture.jpg", io.BytesIO(jpeg_bytes), "image/jpeg")},
+                timeout=30,
+            )
+            return resp.status_code in (200, 201)
+        except Exception as e:
+            logger.warning(f"[TrainerAtt] Photo upload failed for record {record_id}: {e}")
+            return False

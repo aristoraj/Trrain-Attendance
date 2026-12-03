@@ -163,6 +163,16 @@ FIELD_STUDENT_CENTER = os.environ.get("FIELD_STUDENT_CENTER", "Centre_Name")
 CHECKIN_MAX_DISTANCE_M   = int(os.environ.get("CHECKIN_MAX_DISTANCE_M", "500"))
 
 
+# ── F3 Trainer attendance ─────────────────────────────────────────────────────
+ZOHO_TRAINERS_REPORT           = os.environ.get("ZOHO_TRAINERS_REPORT",           "All_Trainers")
+ZOHO_TRAINER_ATTENDANCE_FORM   = os.environ.get("ZOHO_TRAINER_ATTENDANCE_FORM",   "Trainer_Attendance")
+ZOHO_TRAINER_ATTENDANCE_REPORT = os.environ.get("ZOHO_TRAINER_ATTENDANCE_REPORT", "All_Trainer_Attendances")
+FIELD_BATCH_TRAINERS           = os.environ.get("FIELD_BATCH_TRAINERS",           "Trainers")
+FIELD_BATCH_CO_TRAINER_1       = os.environ.get("FIELD_BATCH_CO_TRAINER_1",       "CoTrainer1")
+FIELD_BATCH_CO_TRAINER_2       = os.environ.get("FIELD_BATCH_CO_TRAINER_2",       "CoTrainer2")
+FIELD_TRAINER_PHOTO            = os.environ.get("FIELD_TRAINER_PHOTO",            "Trainer_Photo")
+FIELD_TRAINER_CENTRE           = os.environ.get("FIELD_TRAINER_CENTRE",           "Centre")
+
 # ─── User Management (feature-flag gate) ─────────────────────────────────────
 # Report that holds one record per Zoho user with feature-flag fields.
 # Used by the Widget SDK to check if Face Recognition is enabled for the user.

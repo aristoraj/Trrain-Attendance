@@ -174,6 +174,11 @@ def _ensure_drain_alive():
 _scope_caches: dict[str, FaceCache] = {}
 _scope_caches_lock = threading.Lock()
 
+# ─── Per-scope trainer face cache (F3) ────────────────────────────────────────
+
+_trainer_scope_caches: dict[str, FaceCache] = {}
+_trainer_caches_lock = threading.Lock()
+
 # ─── Bulk-encode job state ─────────────────────────────────────────────────────
 
 _bulk_encode_status: dict = {}
@@ -290,6 +295,43 @@ def _restore_face_caches_from_db() -> None:
             logger.info("Local DB has scope keys but no valid embeddings — will load from Zoho on first request.")
     except Exception as e:
         logger.error(f"Cold start DB restore failed (will load from Zoho on first request): {e}")
+
+
+def _restore_trainer_caches_from_db() -> None:
+    """On startup, rebuild trainer FaceCaches from local DB (F3)."""
+    try:
+        import numpy as np
+        scope_keys = att_queue.get_all_trainer_scopes()
+        if not scope_keys:
+            return
+        total = 0
+        for scope_key in scope_keys:
+            raw = att_queue.load_trainers_from_db(scope_key)
+            if not raw:
+                continue
+            trainers = []
+            for r in raw:
+                try:
+                    arr = np.frombuffer(r["embedding"], dtype=np.float32)
+                    trainers.append({
+                        "id":        r["trainer_id"],
+                        "name":      r["name"],
+                        "centre_id": r["centre_id"],
+                        "encodings": [arr],
+                    })
+                except Exception:
+                    pass
+            if trainers:
+                with _trainer_caches_lock:
+                    if scope_key not in _trainer_scope_caches:
+                        _trainer_scope_caches[scope_key] = FaceCache(ttl=CACHE_TTL_SECONDS)
+                    _trainer_scope_caches[scope_key].set(trainers)
+                total += len(trainers)
+                logger.info(f"Restored {len(trainers)} trainer(s) for scope '{scope_key}' from local DB.")
+        if total:
+            logger.info(f"Cold start: {total} trainer(s) loaded from local DB.")
+    except Exception as e:
+        logger.error(f"Trainer cold-start restore failed: {e}")
 
 
 def _load_students_bg(centers: list = None, env: str = "", fresh_load: bool = False) -> None:
@@ -1485,6 +1527,28 @@ def _run_batch_sync_inner():
     except Exception as e:
         logger.error(f"[BatchSync] Centre-ID safety net failed: {e}")
 
+    # Sync trainer metadata for all scopes (F3) — no photo encoding at 2am (preserve existing)
+    try:
+        for scope_key in att_queue.get_all_batch_status_scopes():
+            centres, env = _parse_scope_key(scope_key)
+            if not centres:
+                continue
+            try:
+                batch_info: list = []
+                zoho.get_ongoing_batch_ids(centres, env=env, batch_info_out=batch_info)
+                if batch_info:
+                    result = zoho.sync_trainers_for_scope(
+                        batch_info, scope_key, att_queue, env=env, encode=False
+                    )
+                    logger.info(
+                        f"[BatchSync] Trainer metadata sync for '{scope_key}': "
+                        f"upserted={result['upserted']}"
+                    )
+            except Exception as _te:
+                logger.warning(f"[BatchSync] Trainer sync failed for '{scope_key}': {_te}")
+    except Exception as e:
+        logger.error(f"[BatchSync] Trainer sync outer failed: {e}")
+
     # Global discovery: find any centre with ongoing batches that is not yet in DB
     _global_student_discovery("nightly")
 
@@ -1523,6 +1587,7 @@ threading.Thread(target=_weekly_cleanup_worker, daemon=True, name="weekly-cleanu
 def _staggered_startup():
     time.sleep(5)   # let Flask finish binding before heavy work begins
     _restore_face_caches_from_db()
+    _restore_trainer_caches_from_db()
     time.sleep(10)  # model warmup runs concurrently below; give it a head-start
     _recover_interrupted_syncs_inner()
 
@@ -2407,6 +2472,308 @@ def verify():
     except Exception as e:
         logger.exception("Unexpected error in /api/verify")
         return jsonify({"success": False, "error": f"Internal server error: {str(e)}"}), 500
+
+
+# ─── F3 Trainer attendance endpoints ─────────────────────────────────────────
+
+@app.route("/api/verify-trainer", methods=["POST"])
+@require_session
+@limiter.limit("30 per minute")
+def verify_trainer():
+    """
+    Trainer face verification — mirrors /api/verify but matches against trainer_cache.
+
+    Request JSON: {image, blink_verified, scope_key, lat, lng, zoho_environment}
+
+    Response (single batch):
+      {success, trainer_id, name, role, batch_id, batch_name, centre_id,
+       is_checkout, zoho_record_id, attendance_date}
+
+    Response (multiple batches — needs selection):
+      {success, needs_batch_selection:true, trainer_id, name, batches:[{id,name,role}]}
+    """
+    try:
+        import numpy as np
+        data = request.get_json(force=True, silent=True) or {}
+
+        if "image" not in data:
+            return jsonify({"success": False, "error": "Missing 'image' field."}), 400
+        if not data.get("blink_verified", False):
+            return jsonify({
+                "success": False,
+                "error": "Liveness check failed. Please blink naturally in front of the camera.",
+            }), 400
+
+        scope_key_in = (data.get("scope_key") or "").strip() or None
+        env          = _resolve_env(data.get("zoho_environment"))
+
+        # ── 1. Decode image ───────────────────────────────────────────────────
+        try:
+            image_array = decode_base64_image(data["image"])
+        except Exception as e:
+            return jsonify({"success": False, "error": f"Image decode failed: {e}"}), 400
+
+        # ── 2. Encode face embedding ───────────────────────────────────────────
+        encoding, bbox, enc_err = encode_face_with_bbox(image_array)
+        if encoding is None:
+            return jsonify({"success": False, "error": enc_err or "No face detected."}), 200
+
+        # ── 3. Load trainer cache for this scope ──────────────────────────────
+        if not scope_key_in:
+            return jsonify({"success": False, "error": "scope_key required for trainer mode."}), 400
+
+        with _trainer_caches_lock:
+            tcache = _trainer_scope_caches.get(scope_key_in)
+
+        if not tcache or tcache.is_empty():
+            return jsonify({
+                "success": False,
+                "error": "No trainers enrolled for this centre. Use admin panel to sync trainers.",
+            }), 200
+
+        # ── 4. Face match ──────────────────────────────────────────────────────
+        from face_utils import FACE_MATCH_TOLERANCE as _FMT, FACE_MATCH_MIN_MARGIN as _FMM
+        best = find_best_match(encoding, tcache)
+        if best is None or best.get("score", 0) < _FMT:
+            return jsonify({"success": False, "error": "Trainer not recognised. Please try again."}), 200
+
+        trainer_id   = best["id"]
+        trainer_name = best.get("name", "")
+
+        # ── 5. F1 GPS gate (fail open if coords missing) ──────────────────────
+        try:
+            _dev_lat = float(data["lat"]) if data.get("lat") is not None else None
+            _dev_lng = float(data["lng"]) if data.get("lng") is not None else None
+        except (TypeError, ValueError):
+            _dev_lat, _dev_lng = None, None
+
+        if _dev_lat is not None and _dev_lng is not None:
+            _trainer_rows = att_queue.get_trainer_batches(trainer_id, scope_key_in)
+            _cid = _trainer_rows[0]["centre_id"] if _trainer_rows else ""
+            _clat, _clng = att_queue.get_coords_for_centre(_cid) if _cid else (None, None)
+            if _clat is not None and _clng is not None:
+                _dist_m = haversine_metres(_dev_lat, _dev_lng, _clat, _clng)
+                if _dist_m > CHECKIN_MAX_DISTANCE_M:
+                    return jsonify({
+                        "success": False,
+                        "error": "You are far away from your centre. Please go to your centre to check in.",
+                    }), 403
+
+        # ── 6. Get trainer's batch list ───────────────────────────────────────
+        batches = att_queue.get_trainer_batches(trainer_id, scope_key_in)
+        if not batches:
+            return jsonify({
+                "success": False,
+                "error": "No active batch found for this trainer at this centre.",
+            }), 200
+
+        today_str = datetime.now(_IST).strftime("%d-%b-%Y")
+
+        # ── 7. If multiple batches → ask frontend to show dropdown ─────────────
+        if len(batches) > 1:
+            return jsonify({
+                "success":              True,
+                "needs_batch_selection": True,
+                "trainer_id":           trainer_id,
+                "name":                 trainer_name,
+                "batches": [
+                    {"id": b["batch_id"], "name": b.get("name", b["batch_id"]), "role": b["role"]}
+                    for b in batches
+                ],
+            })
+
+        # ── 8. Single batch — check in / check out ────────────────────────────
+        batch      = batches[0]
+        batch_id   = batch["batch_id"]
+        batch_name = batch.get("name", batch_id)
+        centre_id  = batch.get("centre_id", "")
+        role       = batch.get("role", "trainer")
+
+        # Store JPEG for live-capture photo upload (mirrors student verify path)
+        try:
+            import io
+            _now_ts = time.time()
+            from PIL import Image
+            _pil_img = Image.fromarray(image_array[..., ::-1])
+            _buf = io.BytesIO()
+            _pil_img.save(_buf, format="JPEG", quality=70)
+            with _captures_lock:
+                stale = [k for k, (_, ts) in _pending_captures.items() if _now_ts - ts > 300]
+                for k in stale:
+                    del _pending_captures[k]
+                _pending_captures[trainer_id] = (_buf.getvalue(), _now_ts)
+        except Exception:
+            pass
+
+        existing = att_queue.get_trainer_checkin_today(trainer_id, batch_id, today_str)
+        is_checkout  = existing is not None and existing.get("checkout_time") is None
+        already_done = existing is not None and existing.get("checkout_time") is not None
+
+        if already_done:
+            return jsonify({
+                "success": True,
+                "already_complete": True,
+                "name":      trainer_name,
+                "batch_name": batch_name,
+                "message":   "You have already checked in and out today.",
+            })
+
+        return jsonify({
+            "success":         True,
+            "trainer_id":      trainer_id,
+            "name":            trainer_name,
+            "role":            role,
+            "batch_id":        batch_id,
+            "batch_name":      batch_name,
+            "centre_id":       centre_id,
+            "is_checkout":     is_checkout,
+            "zoho_record_id":  existing.get("zoho_record_id") if existing else None,
+            "attendance_date": today_str,
+            "scope_key":       scope_key_in,
+            "lat":             _dev_lat,
+            "lng":             _dev_lng,
+        })
+
+    except Exception as e:
+        logger.exception("Unexpected error in /api/verify-trainer")
+        return jsonify({"success": False, "error": f"Internal server error: {str(e)}"}), 500
+
+
+@app.route("/api/record-trainer-checkin", methods=["POST"])
+@require_session
+@limiter.limit("60 per minute")
+def record_trainer_checkin():
+    """
+    Called after the frontend posts the Zoho trainer attendance record.
+    Logs the check-in locally and optionally uploads the live-capture photo.
+
+    Request JSON: {trainer_id, batch_id, scope_key, zoho_record_id,
+                   attendance_date, checkin_time, is_checkout,
+                   lat, lng, dist_m, zoho_environment}
+    """
+    try:
+        data           = request.get_json(force=True) or {}
+        trainer_id     = (data.get("trainer_id")     or "").strip()
+        batch_id       = (data.get("batch_id")       or "").strip()
+        scope_key_in   = (data.get("scope_key")      or "").strip()
+        zoho_record_id = (data.get("zoho_record_id") or "").strip()
+        att_date       = (data.get("attendance_date") or "").strip()
+        checkin_time   = (data.get("checkin_time")    or "").strip()
+        is_checkout    = bool(data.get("is_checkout", False))
+        env            = _resolve_env(data.get("zoho_environment"))
+
+        try:
+            lat    = float(data["lat"])    if data.get("lat")    is not None else None
+            lng    = float(data["lng"])    if data.get("lng")    is not None else None
+            dist_m = float(data["dist_m"]) if data.get("dist_m") is not None else None
+        except (TypeError, ValueError):
+            lat = lng = dist_m = None
+
+        if not all([trainer_id, batch_id, att_date]):
+            return jsonify({"error": "trainer_id, batch_id, attendance_date required"}), 400
+
+        now_time = datetime.now(_IST).strftime("%H:%M:%S")
+
+        if is_checkout:
+            att_queue.save_trainer_checkout(
+                trainer_id=trainer_id, batch_id=batch_id,
+                attendance_date=att_date, checkout_time=now_time,
+                checkout_lat=lat, checkout_lng=lng, checkout_dist_m=dist_m,
+            )
+        else:
+            att_queue.save_trainer_checkin(
+                trainer_id=trainer_id, batch_id=batch_id, scope_key=scope_key_in,
+                attendance_date=att_date, checkin_time=checkin_time or now_time,
+                checkin_lat=lat, checkin_lng=lng, checkin_dist_m=dist_m,
+            )
+
+        if zoho_record_id:
+            att_queue.save_trainer_zoho_record_id(
+                trainer_id, batch_id, att_date, zoho_record_id
+            )
+            # Upload live-capture photo (best-effort)
+            try:
+                with _captures_lock:
+                    capture_entry = _pending_captures.get(trainer_id)
+                if capture_entry:
+                    jpeg_bytes, _ = capture_entry
+                    threading.Thread(
+                        target=zoho.upload_trainer_checkin_photo,
+                        args=(zoho_record_id, jpeg_bytes, env),
+                        daemon=True,
+                    ).start()
+            except Exception as _pe:
+                logger.warning(f"Trainer photo upload skipped: {_pe}")
+
+        return jsonify({"success": True})
+
+    except Exception as e:
+        logger.exception("Unexpected error in /api/record-trainer-checkin")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/admin/sync-trainers", methods=["POST"])
+@require_session
+@limiter.limit("5 per minute")
+def admin_sync_trainers():
+    """
+    Admin endpoint — fetch all ongoing batch trainers and encode their photos.
+    Idempotent: safe to call repeatedly; only downloads photos for trainers
+    who don't already have an embedding.
+    """
+    try:
+        env         = _resolve_env((request.get_json(force=True, silent=True) or {}).get("zoho_environment", ""))
+        # Collect all known centre IDs from scope keys stored in batch_status
+        all_centres = [
+            sk.split(":", 1)[1]
+            for sk in att_queue.get_all_batch_status_scopes()
+            if sk.startswith("C:")
+        ]
+        batch_info  = []
+        zoho.get_ongoing_batch_ids(all_centres, env=env, batch_info_out=batch_info)
+        if not batch_info:
+            return jsonify({"success": True, "message": "No ongoing batches found.", "synced": 0})
+
+        # Group batches by scope_key
+        from collections import defaultdict
+        scope_batches: dict[str, list] = defaultdict(list)
+        for b in batch_info:
+            c_id      = b.get("centre_id", "")
+            scope_key = f"C:{c_id}" if c_id else None
+            if scope_key:
+                scope_batches[scope_key].append(b)
+
+        total_upserted = total_encoded = 0
+        for scope_key, s_batches in scope_batches.items():
+            result = zoho.sync_trainers_for_scope(
+                s_batches, scope_key, att_queue, env=env, encode=True
+            )
+            total_upserted += result.get("upserted", 0)
+            total_encoded  += result.get("encoded",  0)
+
+        # Reload in-memory trainer caches from DB
+        with _trainer_caches_lock:
+            for scope_key in att_queue.get_all_trainer_scopes():
+                rows = att_queue.load_trainers_from_db(scope_key)
+                import numpy as np
+                fc = FaceCache(ttl=CACHE_TTL_SECONDS)
+                fc.set([
+                    {"id": r["trainer_id"], "name": r["name"],
+                     "embedding": np.frombuffer(r["embedding"], dtype=np.float32)}
+                    for r in rows if r.get("embedding") is not None
+                ])
+                _trainer_scope_caches[scope_key] = fc
+
+        return jsonify({
+            "success":    True,
+            "message":    f"Synced {total_upserted} trainer slot(s), encoded {total_encoded} photo(s).",
+            "upserted":   total_upserted,
+            "encoded":    total_encoded,
+        })
+
+    except Exception as e:
+        logger.exception("Unexpected error in /api/admin/sync-trainers")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 
 # ─── Attendance posting — primary server path ────────────────────────────────
