@@ -2885,6 +2885,10 @@ def post_trainer_attendance():
             cap_entry = _pending_captures.get(trainer_id)
         if cap_entry:
             jpeg_bytes, _ = cap_entry
+            logger.info(
+                f"[TrainerCheckin] Pending capture found for {trainer_id} "
+                f"({len(jpeg_bytes)}B) — rec_id={new_rec_id!r}"
+            )
             if new_rec_id:
                 threading.Thread(
                     target=zoho.upload_trainer_checkin_photo,
@@ -2893,6 +2897,8 @@ def post_trainer_attendance():
                 ).start()
             else:
                 logger.warning(f"[TrainerCheckin] Skipping photo upload — no Zoho record ID for {trainer_id}")
+        else:
+            logger.info(f"[TrainerCheckin] No pending capture for {trainer_id} — skipping photo upload")
 
         logger.info(
             f"[TrainerCheckin] {trainer_id} role={role} batch={batch_id} "

@@ -1854,18 +1854,37 @@ class ZohoCreatorAPI:
         self, record_id: str, jpeg_bytes: bytes, env: str = ""
     ) -> bool:
         """Attach the live-capture JPEG to the trainer attendance record."""
-        import io
-        url = (
+        import time as _time
+        upload_url = (
             f"{self._base_url}/report/{ZOHO_TRAINER_ATTENDANCE_REPORT}"
             f"/{record_id}/Live_Captured_Image/upload"
         )
-        try:
-            resp = self._request(
-                "post", url, env=env,
-                files={"file": ("capture.jpg", io.BytesIO(jpeg_bytes), "image/jpeg")},
-                timeout=30,
-            )
-            return resp.status_code in (200, 201)
-        except Exception as e:
-            logger.warning(f"[TrainerAtt] Photo upload failed for record {record_id}: {e}")
-            return False
+        logger.info(
+            f"[TrainerAtt] Photo upload starting — record_id={record_id} | "
+            f"size={len(jpeg_bytes)}B | env='{env}'"
+        )
+        for attempt in range(1, 4):
+            try:
+                headers = self._headers(env=env, include_content_type=False)
+                files   = {"file": ("capture.jpg", jpeg_bytes, "image/jpeg")}
+                resp    = requests.post(upload_url, headers=headers, files=files, timeout=45)
+                resp.raise_for_status()
+                result  = resp.json()
+                if result.get("code") == 3000:
+                    logger.info(
+                        f"[TrainerAtt] Photo uploaded for record {record_id} attempt={attempt}"
+                    )
+                    return True
+                logger.warning(
+                    f"[TrainerAtt] Photo upload unexpected code={result.get('code')} "
+                    f"msg={result.get('message', '')!r} for record {record_id} attempt={attempt} "
+                    f"full_response={result}"
+                )
+                return False
+            except Exception as e:
+                logger.warning(
+                    f"[TrainerAtt] Photo upload failed for record {record_id} attempt={attempt}: {e}"
+                )
+                if attempt < 3:
+                    _time.sleep(5 * attempt)
+        return False
