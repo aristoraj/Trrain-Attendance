@@ -2514,7 +2514,7 @@ def verify_trainer():
             return jsonify({"success": False, "error": f"Image decode failed: {e}"}), 400
 
         # ── 2. Encode face embedding ───────────────────────────────────────────
-        encoding, bbox, enc_err = encode_face_with_bbox(image_array)
+        encoding, bbox, _det_score, enc_err = encode_face_with_bbox(image_array)
         if encoding is None:
             return jsonify({"success": False, "error": enc_err or "No face detected."}), 200
 
@@ -2873,13 +2873,13 @@ def admin_sync_trainers():
     who don't already have an embedding.
     """
     try:
-        env         = _resolve_env((request.get_json(force=True, silent=True) or {}).get("zoho_environment", ""))
-        # Collect all known centre IDs from scope keys stored in batch_status
-        all_centres = [
-            sk.split(":", 1)[1]
-            for sk in att_queue.get_all_batch_status_scopes()
-            if sk.startswith("C:")
-        ]
+        env        = _resolve_env((request.get_json(force=True, silent=True) or {}).get("zoho_environment", ""))
+        user_email = request.session_email
+        # Use the session user's centres (same source as the student verify path)
+        all_centres_raw = get_user_centers_cached(user_email, env=env) if user_email else []
+        all_centres = [c for c in all_centres_raw if c.strip().isdigit()]
+        if not all_centres:
+            return jsonify({"success": False, "error": "No centres found for your account."}), 400
         batch_info  = []
         zoho.get_ongoing_batch_ids(all_centres, env=env, batch_info_out=batch_info)
         if not batch_info:
