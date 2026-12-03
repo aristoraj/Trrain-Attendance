@@ -2862,6 +2862,15 @@ def post_trainer_attendance():
         new_rec_id  = (zoho_resp.get("data") or {}).get("ID", "")
         if not new_rec_id:
             logger.warning(f"[TrainerCheckin] Zoho POST returned no ID. Response: {zoho_resp}")
+            # Fallback: query Zoho for the record just created
+            try:
+                zoho_row = zoho.get_trainer_attendance_today(trainer_id, batch_id, att_date, env=env)
+                if zoho_row:
+                    new_rec_id = zoho_row.get("ID", "")
+                    if new_rec_id:
+                        logger.info(f"[TrainerCheckin] Recovered Zoho record ID via query: {new_rec_id}")
+            except Exception as _qe:
+                logger.warning(f"[TrainerCheckin] Zoho ID recovery query failed: {_qe}")
 
         att_queue.save_trainer_checkin(
             trainer_id=trainer_id, batch_id=batch_id, scope_key=scope_key,
@@ -2872,19 +2881,18 @@ def post_trainer_attendance():
             att_queue.save_trainer_zoho_record_id(trainer_id, batch_id, att_date, new_rec_id)
 
         # Upload live-capture photo async (best-effort)
-        if new_rec_id:
-            try:
-                with _captures_lock:
-                    cap_entry = _pending_captures.get(trainer_id)
-                if cap_entry:
-                    jpeg_bytes, _ = cap_entry
-                    threading.Thread(
-                        target=zoho.upload_trainer_checkin_photo,
-                        args=(new_rec_id, jpeg_bytes, env),
-                        daemon=True,
-                    ).start()
-            except Exception as _pe:
-                logger.warning(f"Trainer photo upload skipped: {_pe}")
+        with _captures_lock:
+            cap_entry = _pending_captures.get(trainer_id)
+        if cap_entry:
+            jpeg_bytes, _ = cap_entry
+            if new_rec_id:
+                threading.Thread(
+                    target=zoho.upload_trainer_checkin_photo,
+                    args=(new_rec_id, jpeg_bytes, env),
+                    daemon=True,
+                ).start()
+            else:
+                logger.warning(f"[TrainerCheckin] Skipping photo upload — no Zoho record ID for {trainer_id}")
 
         logger.info(
             f"[TrainerCheckin] {trainer_id} role={role} batch={batch_id} "

@@ -881,9 +881,6 @@
   <button id="btn-refresh-cache" onclick="refreshStudentCache()" title="Refresh student list from database">
     <i class="bi bi-arrow-clockwise"></i> Refresh
   </button>
-  <button id="btn-sync-trainers" onclick="syncTrainers()" title="Load trainer photos for all ongoing batches" style="display:none;background:transparent;color:var(--text-secondary,#555);border:1.5px solid var(--border);border-radius:8px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;display:none;align-items:center;gap:6px;min-height:40px;flex-shrink:0;">
-    <i class="bi bi-person-badge"></i> Sync Trainers
-  </button>
   <button id="btn-finish" onclick="showFinishModal()">
     <i class="bi bi-clipboard-check"></i> Summary
   </button>
@@ -2135,11 +2132,9 @@ function switchMode(mode) {
   _trainerMode = (mode === 'trainer');
   document.getElementById('tab-student').classList.toggle('active', !_trainerMode);
   document.getElementById('tab-trainer').classList.toggle('active',  _trainerMode);
-  // Show/hide Sync Trainers button
-  const syncBtn = document.getElementById('btn-sync-trainers');
-  if (syncBtn) syncBtn.style.display = _trainerMode ? 'flex' : 'none';
   _hideTrainerBatchSelect();
   resetVerification();
+  if (_trainerMode) syncTrainers({ silent: true });
 }
 
 function _hideTrainerBatchSelect() {
@@ -2241,9 +2236,8 @@ async function handleTrainerVerifyResponse(data, imageData) {
   await postTrainerAttendance(data, imageData);
 }
 
-async function syncTrainers() {
-  const btn = document.getElementById('btn-sync-trainers');
-  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="bi bi-hourglass-split"></i> Syncing…'; }
+async function syncTrainers({ silent = false } = {}) {
+  _setStatusText('Loading trainers…');
   try {
     const resp = await authFetch('/api/admin/sync-trainers', {
       method: 'POST',
@@ -2252,15 +2246,23 @@ async function syncTrainers() {
     });
     const result = await resp.json();
     if (result.success) {
-      alert('✅ ' + (result.message || 'Trainer sync complete.'));
+      _setStatusText('');
+      if (!silent) showBanner(result.message || 'Trainers loaded.', 'success');
     } else {
-      alert('❌ Sync failed: ' + (result.error || 'Unknown error'));
+      const msg = result.error || 'Could not load trainers.';
+      _setStatusText(msg);
+      if (!silent) showBanner(msg, 'danger');
     }
   } catch (err) {
-    alert('❌ Network error: ' + err.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-person-badge"></i> Sync Trainers'; }
+    const msg = 'Network error loading trainers: ' + err.message;
+    _setStatusText(msg);
+    if (!silent) showBanner(msg, 'danger');
   }
+}
+
+function _setStatusText(msg) {
+  const el = document.getElementById('status-text');
+  if (el) el.textContent = msg;
 }
 
 async function doCheckout(verifyData) {
