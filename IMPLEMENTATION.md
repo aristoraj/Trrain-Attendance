@@ -40,12 +40,12 @@
 
 | # | Step | Status | Commit |
 |---|------|--------|--------|
-| 1 | Add `FIELD_BATCH_EXCEPTION_FLAG` to `config.py` | ✅ Done | pending |
-| 2 | Add `exception_flag INTEGER DEFAULT 0` column to `batch_status` table with migration guard | ✅ Done | pending |
-| 3 | In `get_ongoing_batch_ids()`, read `FIELD_BATCH_EXCEPTION_FLAG` and store alongside each batch record (both main + fallback loops) | ✅ Done | pending |
-| 4 | In `save_batch_statuses()`, persist the flag into the `batch_status` row | ✅ Done | pending |
-| 5 | Add `get_exception_flag_for_student()` DB helper in `attendance_queue.py` | ✅ Done | pending |
-| 6 | In `/api/verify`, before haversine check, call `get_exception_flag_for_student()`; if True, skip F1 and log bypass | ✅ Done | pending |
+| 1 | Add `FIELD_BATCH_EXCEPTION_FLAG` to `config.py` | ✅ Done | `1472509` |
+| 2 | Add `exception_flag INTEGER DEFAULT 0` column to `batch_status` table with migration guard | ✅ Done | `1472509` |
+| 3 | In `get_ongoing_batch_ids()`, read `FIELD_BATCH_EXCEPTION_FLAG` and store alongside each batch record (both main + fallback loops) | ✅ Done | `1472509` |
+| 4 | In `save_batch_statuses()`, persist the flag into the `batch_status` row | ✅ Done | `1472509` |
+| 5 | Add `get_exception_flag_for_student()` DB helper in `attendance_queue.py` | ✅ Done | `1472509` |
+| 6 | In `/api/verify`, before haversine check, call `get_exception_flag_for_student()`; if True, skip F1 and log bypass | ✅ Done | `1472509` |
 
 **F2 Status: ✅ Complete**
 
