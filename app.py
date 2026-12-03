@@ -4292,9 +4292,9 @@ def admin_clear_today():
 @limiter.limit("10 per minute")
 def api_clear_trainer_today():
     """Clear today's trainer_checkin rows so a trainer can re-test check-in."""
-    _auth_err = _check_admin_auth()
-    if _auth_err:
-        return _auth_err
+    err = _admin_auth()
+    if err:
+        return err
     data       = request.get_json(force=True, silent=True) or {}
     trainer_id = (data.get("trainer_id") or "").strip() or None
     count      = att_queue.clear_trainer_checkin_today(trainer_id=trainer_id)
