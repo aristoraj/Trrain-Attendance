@@ -4288,6 +4288,25 @@ def admin_clear_today():
     })
 
 
+@app.route("/api/admin/clear-trainer-today", methods=["POST"])
+@require_session
+@limiter.limit("10 per minute")
+def api_clear_trainer_today():
+    """Clear today's trainer_checkin rows so a trainer can re-test check-in."""
+    _auth_err = _check_admin_auth()
+    if _auth_err:
+        return _auth_err
+    data       = request.get_json(force=True, silent=True) or {}
+    trainer_id = (data.get("trainer_id") or "").strip() or None
+    count      = att_queue.clear_trainer_checkin_today(trainer_id=trainer_id)
+    logger.info(f"[Admin] clear-trainer-today: {count} row(s) deleted (trainer_id={trainer_id!r})")
+    return jsonify({
+        "success": True,
+        "cleared": count,
+        "message": f"Cleared {count} trainer check-in record(s) for today.",
+    })
+
+
 @app.route("/admin/undo-checkout", methods=["GET", "POST"])
 @limiter.limit("10 per minute")
 def admin_undo_checkout():

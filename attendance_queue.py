@@ -1576,6 +1576,30 @@ class AttendanceQueue:
                     (f" (student {student_id})" if student_id else " (all students)"))
         return count
 
+    def clear_trainer_checkin_today(self, trainer_id: str = None) -> int:
+        """Delete today's trainer_checkin rows. Pass trainer_id to clear one trainer only."""
+        today = datetime.now(_IST).strftime("%d-%b-%Y")
+        with self._db() as conn:
+            if trainer_id:
+                cur = conn.execute(
+                    self._q(
+                        "DELETE FROM trainer_checkin "
+                        "WHERE attendance_date=? AND trainer_id=?"
+                    ),
+                    (today, trainer_id),
+                )
+            else:
+                cur = conn.execute(
+                    self._q("DELETE FROM trainer_checkin WHERE attendance_date=?"),
+                    (today,),
+                )
+        count = cur.rowcount
+        logger.info(
+            f"Cleared {count} trainer check-in record(s) for {today}"
+            + (f" (trainer {trainer_id})" if trainer_id else " (all trainers)")
+        )
+        return count
+
     def retry_failed(self) -> int:
         now = datetime.now().isoformat()
         with self._db() as conn:
