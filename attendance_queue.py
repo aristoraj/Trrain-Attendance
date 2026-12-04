@@ -3213,7 +3213,7 @@ class AttendanceQueue:
                     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
                     ON CONFLICT(trainer_id, batch_id) DO UPDATE
                         SET scope_key=excluded.scope_key,
-                            name=excluded.name,
+                            name=CASE WHEN excluded.name != '' THEN excluded.name ELSE trainer_cache.name END,
                             role=excluded.role,
                             centre_id=excluded.centre_id,
                             embedding=excluded.embedding,
@@ -3227,7 +3227,7 @@ class AttendanceQueue:
                     VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(trainer_id, batch_id) DO UPDATE
                         SET scope_key=excluded.scope_key,
-                            name=excluded.name,
+                            name=CASE WHEN excluded.name != '' THEN excluded.name ELSE trainer_cache.name END,
                             role=excluded.role,
                             centre_id=excluded.centre_id,
                             updated_at=excluded.updated_at

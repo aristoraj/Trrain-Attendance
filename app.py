@@ -2838,11 +2838,16 @@ def verify_trainer():
 
         _centre_id_set = set(_centre_ids)
         with _trainer_caches_lock:
-            # Match any scope key (single or multi-centre) that overlaps the user's centres
+            # Match any scope key (single or multi-centre) that overlaps the user's centres.
+            # Strip any env prefix (e.g. "development:C:<id>") before checking centre overlap.
+            def _sk_centre_ids(sk: str) -> list:
+                bare = sk.split("C:", 1)[-1] if "C:" in sk else ""
+                return bare.split(",") if bare else []
+
             _per_centre_caches = {
                 sk: tc
                 for sk, tc in _trainer_scope_caches.items()
-                if sk.startswith("C:") and _centre_id_set.intersection(sk[2:].split(","))
+                if _centre_id_set.intersection(_sk_centre_ids(sk))
             }
 
         _populated = {sk: tc.get() for sk, tc in _per_centre_caches.items() if tc and tc.get()}
@@ -2850,7 +2855,7 @@ def verify_trainer():
             # Cache may still be loading (race on tab switch). Try DB fallback.
             _db_loaded = 0
             for _cid in _centre_ids:
-                _sk = f"C:{_cid}"
+                _sk = _build_scope_key([_cid], env)
                 _raw = att_queue.load_trainers_from_db(_sk)
                 if not _raw:
                     continue
@@ -2870,7 +2875,7 @@ def verify_trainer():
                     with _trainer_caches_lock:
                         if _sk not in _trainer_scope_caches:
                             _trainer_scope_caches[_sk] = FaceCache(ttl=CACHE_TTL_SECONDS)
-                        _trainer_scope_caches[_sk].set(_trainers)
+                        _trainer_scope_caches[_sk].set(_trainers)  # _sk already env-prefixed
                     _populated[_sk] = _trainers
                     _db_loaded += len(_trainers)
             if _db_loaded:
