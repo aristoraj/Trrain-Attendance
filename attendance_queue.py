@@ -3429,9 +3429,12 @@ class AttendanceQueue:
         self, batch_id: str, scope_key: str, keep_trainer_ids: list
     ) -> int:
         """
-        Delete trainer_cache rows for (batch_id, scope_key) whose trainer_id is NOT
-        in keep_trainer_ids. Used after a batch-trainers webhook to remove replaced
-        trainers. Returns the count of rows deleted.
+        Delete trainer_cache rows for this batch_id whose trainer_id is NOT in
+        keep_trainer_ids. scope_key is intentionally NOT used as a filter: the
+        same batch may have been written under different scope_key variants (bare
+        vs env-prefixed) by different code paths, and the incoming webhook list is
+        always authoritative for the whole batch regardless of scope_key.
+        Returns the count of rows deleted.
         """
         if not keep_trainer_ids:
             return 0
@@ -3440,10 +3443,10 @@ class AttendanceQueue:
             cur = conn.execute(
                 self._q(
                     f"DELETE FROM trainer_cache "
-                    f"WHERE batch_id=? AND scope_key=? "
+                    f"WHERE batch_id=? "
                     f"AND trainer_id NOT IN ({placeholders})"
                 ),
-                [batch_id, scope_key] + list(keep_trainer_ids),
+                [batch_id] + list(keep_trainer_ids),
             )
         return cur.rowcount if hasattr(cur, "rowcount") else 0
 
