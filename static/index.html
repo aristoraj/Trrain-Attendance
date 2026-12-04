@@ -2154,6 +2154,7 @@ function _showTrainerBatchSelect(verifyData, imageData) {
     opt.value       = b.id;
     opt.textContent = b.name + (b.role !== 'trainer' ? ' (' + b.role.replace('_', ' ') + ')' : '');
     opt.dataset.role        = b.role;
+    opt.dataset.batchName   = b.name            || '';
     opt.dataset.centreId    = b.centre_id      || '';
     opt.dataset.isCheckout  = b.is_checkout     ? '1' : '0';
     opt.dataset.alreadyDone = b.already_done    ? '1' : '0';
@@ -2178,6 +2179,7 @@ async function confirmTrainerBatch() {
   const alreadyDone  = selectedOpt.dataset.alreadyDone === '1';
   const zohoRecId    = selectedOpt.dataset.zohoRecId   || '';
 
+  const batchName    = selectedOpt.dataset.batchName   || batchId;
   const { verifyData, imageData } = _pendingTrainerData;
   _hideTrainerBatchSelect();
 
@@ -2189,6 +2191,7 @@ async function confirmTrainerBatch() {
   const enriched = {
     ...verifyData,
     batch_id:        batchId,
+    batch_name:      batchName,
     role,
     centre_id:       centreId,
     is_checkout:     isCheckout,

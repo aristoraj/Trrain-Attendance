@@ -2990,7 +2990,7 @@ def verify_trainer():
         # ── 8. Single batch — check in / check out ────────────────────────────
         batch      = batches[0]
         batch_id   = batch["batch_id"]
-        batch_name = batch.get("name", batch_id)
+        batch_name = att_queue.get_batch_name(batch_id) or batch_id
         centre_id  = batch.get("centre_id", "")
         role       = batch.get("role", "trainer")
 
