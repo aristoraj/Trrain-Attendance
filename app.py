@@ -205,6 +205,13 @@ _captures_lock    = threading.Lock()
 _feature_cache: dict = {}
 _feature_cache_lock = threading.Lock()
 
+# In-flight trainer check-in dedup set: (trainer_id, batch_id, att_date).
+# Claimed before the Zoho POST fires; released only on error so the DB row
+# becomes the permanent record. Prevents two concurrent requests from both
+# racing past the DB-existence check and double-posting to Zoho.
+_trainer_checkin_inflight: set = set()
+_trainer_checkin_inflight_lock = threading.Lock()
+
 
 def _resolve_env(raw: str | None) -> str:
     """Normalise the environment string from the frontend; fall back to server default."""
@@ -3237,80 +3244,109 @@ def post_trainer_attendance():
             })
 
         # ── Check-in: POST new record ──────────────────────────────────────────
-        payload = {
-            FIELD_TRAINER_ATT_TRAINER: trainer_id,
-            FIELD_TRAINER_ATT_TYPE:    trainer_type,
-            FIELD_ATT_DATE:            att_date,
-            FIELD_ATT_STATUS:          "Present",
-            FIELD_ATT_CHECKED_OUT:     "No",
-            FIELD_ATT_VALUE:           1,
-            FIELD_CHECK_IN:            now_time,
-        }
-        if action_field:
-            payload[FIELD_ATT_ACTION] = action_field
-        if centre_id:
-            payload[FIELD_TRAINER_CENTRE] = centre_id
-        if batch_id:
-            payload[FIELD_ATT_BATCH] = batch_id
-        if lat is not None:
-            payload[FIELD_ATT_CHECKIN_LAT] = round(lat, 6)
-        if lng is not None:
-            payload[FIELD_ATT_CHECKIN_LNG] = round(lng, 6)
+        # Dedup gate: DB check + in-process lock prevents two concurrent requests
+        # from both racing past the existence check and double-posting to Zoho.
+        _dedup_key = (trainer_id, batch_id, att_date)
+        existing_ci = att_queue.get_trainer_checkin_today(trainer_id, batch_id, att_date)
+        if existing_ci:
+            return jsonify({
+                "success":        True,
+                "duplicate":      True,
+                "is_checkout":    False,
+                "zoho_record_id": existing_ci.get("zoho_record_id", ""),
+                "message":        "Trainer already checked in for this batch today.",
+            })
 
-        zoho_resp   = zoho.post_trainer_attendance(payload, env=env)
-        # Zoho Creator v2 returns {"code":3000,"data":{"ID":"..."}}
-        new_rec_id  = (zoho_resp.get("data") or {}).get("ID", "")
-        if not new_rec_id:
-            logger.warning(f"[TrainerCheckin] Zoho POST returned no ID. Response: {zoho_resp}")
-            # Fallback: query Zoho for the record just created
-            try:
-                zoho_row = zoho.get_trainer_attendance_today(trainer_id, batch_id, att_date, env=env)
-                if zoho_row:
-                    new_rec_id = zoho_row.get("ID", "")
-                    if new_rec_id:
-                        logger.info(f"[TrainerCheckin] Recovered Zoho record ID via query: {new_rec_id}")
-            except Exception as _qe:
-                logger.warning(f"[TrainerCheckin] Zoho ID recovery query failed: {_qe}")
+        with _trainer_checkin_inflight_lock:
+            if _dedup_key in _trainer_checkin_inflight:
+                return jsonify({
+                    "success":   True,
+                    "duplicate": True,
+                    "is_checkout": False,
+                    "message":   "Check-in already in progress for this trainer.",
+                })
+            _trainer_checkin_inflight.add(_dedup_key)
 
-        att_queue.save_trainer_checkin(
-            trainer_id=trainer_id, batch_id=batch_id, scope_key=scope_key,
-            attendance_date=att_date, checkin_time=now_time,
-            checkin_lat=lat, checkin_lng=lng, checkin_dist_m=dist_m,
-        )
-        if new_rec_id:
-            att_queue.save_trainer_zoho_record_id(trainer_id, batch_id, att_date, new_rec_id)
+        try:
+            payload = {
+                FIELD_TRAINER_ATT_TRAINER: trainer_id,
+                FIELD_TRAINER_ATT_TYPE:    trainer_type,
+                FIELD_ATT_DATE:            att_date,
+                FIELD_ATT_STATUS:          "Present",
+                FIELD_ATT_CHECKED_OUT:     "No",
+                FIELD_ATT_VALUE:           1,
+                FIELD_CHECK_IN:            now_time,
+            }
+            if action_field:
+                payload[FIELD_ATT_ACTION] = action_field
+            if centre_id:
+                payload[FIELD_TRAINER_CENTRE] = centre_id
+            if batch_id:
+                payload[FIELD_ATT_BATCH] = batch_id
+            if lat is not None:
+                payload[FIELD_ATT_CHECKIN_LAT] = round(lat, 6)
+            if lng is not None:
+                payload[FIELD_ATT_CHECKIN_LNG] = round(lng, 6)
 
-        # Upload live-capture photo async (best-effort)
-        with _captures_lock:
-            cap_entry = _pending_captures.get(trainer_id)
-        if cap_entry:
-            jpeg_bytes, _ = cap_entry
-            logger.info(
-                f"[TrainerCheckin] Pending capture found for {trainer_id} "
-                f"({len(jpeg_bytes)}B) — rec_id={new_rec_id!r}"
+            zoho_resp   = zoho.post_trainer_attendance(payload, env=env)
+            # Zoho Creator v2 returns {"code":3000,"data":{"ID":"..."}}
+            new_rec_id  = (zoho_resp.get("data") or {}).get("ID", "")
+            if not new_rec_id:
+                logger.warning(f"[TrainerCheckin] Zoho POST returned no ID. Response: {zoho_resp}")
+                # Fallback: query Zoho for the record just created
+                try:
+                    zoho_row = zoho.get_trainer_attendance_today(trainer_id, batch_id, att_date, env=env)
+                    if zoho_row:
+                        new_rec_id = zoho_row.get("ID", "")
+                        if new_rec_id:
+                            logger.info(f"[TrainerCheckin] Recovered Zoho record ID via query: {new_rec_id}")
+                except Exception as _qe:
+                    logger.warning(f"[TrainerCheckin] Zoho ID recovery query failed: {_qe}")
+
+            att_queue.save_trainer_checkin(
+                trainer_id=trainer_id, batch_id=batch_id, scope_key=scope_key,
+                attendance_date=att_date, checkin_time=now_time,
+                checkin_lat=lat, checkin_lng=lng, checkin_dist_m=dist_m,
             )
             if new_rec_id:
-                threading.Thread(
-                    target=zoho.upload_trainer_checkin_photo,
-                    args=(new_rec_id, jpeg_bytes, env),
-                    daemon=True,
-                ).start()
-            else:
-                logger.warning(f"[TrainerCheckin] Skipping photo upload — no Zoho record ID for {trainer_id}")
-        else:
-            logger.info(f"[TrainerCheckin] No pending capture for {trainer_id} — skipping photo upload")
+                att_queue.save_trainer_zoho_record_id(trainer_id, batch_id, att_date, new_rec_id)
 
-        logger.info(
-            f"[TrainerCheckin] {trainer_id} role={role} batch={batch_id} "
-            f"rec={new_rec_id} env={env!r}"
-        )
-        return jsonify({
-            "success":        True,
-            "is_checkout":    False,
-            "time":           now_time,
-            "zoho_record_id": new_rec_id,
-            "trainer_type":   trainer_type,
-        })
+            # Upload live-capture photo async (best-effort)
+            with _captures_lock:
+                cap_entry = _pending_captures.get(trainer_id)
+            if cap_entry:
+                jpeg_bytes, _ = cap_entry
+                logger.info(
+                    f"[TrainerCheckin] Pending capture found for {trainer_id} "
+                    f"({len(jpeg_bytes)}B) — rec_id={new_rec_id!r}"
+                )
+                if new_rec_id:
+                    threading.Thread(
+                        target=zoho.upload_trainer_checkin_photo,
+                        args=(new_rec_id, jpeg_bytes, env),
+                        daemon=True,
+                    ).start()
+                else:
+                    logger.warning(f"[TrainerCheckin] Skipping photo upload — no Zoho record ID for {trainer_id}")
+            else:
+                logger.info(f"[TrainerCheckin] No pending capture for {trainer_id} — skipping photo upload")
+
+            logger.info(
+                f"[TrainerCheckin] {trainer_id} role={role} batch={batch_id} "
+                f"rec={new_rec_id} env={env!r}"
+            )
+            return jsonify({
+                "success":        True,
+                "is_checkout":    False,
+                "time":           now_time,
+                "zoho_record_id": new_rec_id,
+                "trainer_type":   trainer_type,
+            })
+        except Exception:
+            # Release the in-flight claim on error so a retry can proceed.
+            with _trainer_checkin_inflight_lock:
+                _trainer_checkin_inflight.discard(_dedup_key)
+            raise
 
     except Exception as e:
         logger.exception("Unexpected error in /api/post-trainer-attendance")
