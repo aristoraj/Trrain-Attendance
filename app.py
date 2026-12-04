@@ -1441,6 +1441,7 @@ def _run_batch_sync_inner():
                 else:
                     # Not Ongoing and not Hold → completed/dropped → delete permanently
                     s, e = att_queue.remove_students_by_batch(batch_id, scope_key)
+                    t    = att_queue.remove_trainers_by_batch(batch_id, scope_key)
                     att_queue.remove_batch_status(batch_id, scope_key)
                     total_deleted_batches += 1
                     total_deleted_students += s
@@ -1448,7 +1449,8 @@ def _run_batch_sync_inner():
                     cache_invalidated = True
                     logger.warning(
                         f"[BatchSync] Batch {batch_id} scope '{scope_key}': "
-                        f"completed — deleted {s} student(s), {e} embedding(s)."
+                        f"completed — deleted {s} student(s), {e} embedding(s), "
+                        f"{t} trainer(s)."
                     )
 
             # ── Orphaned old-style students ───────────────────────────────────
