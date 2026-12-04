@@ -3425,6 +3425,28 @@ class AttendanceQueue:
             )
         return cur.rowcount if hasattr(cur, "rowcount") else 0
 
+    def remove_stale_trainers_for_batch(
+        self, batch_id: str, scope_key: str, keep_trainer_ids: list
+    ) -> int:
+        """
+        Delete trainer_cache rows for (batch_id, scope_key) whose trainer_id is NOT
+        in keep_trainer_ids. Used after a batch-trainers webhook to remove replaced
+        trainers. Returns the count of rows deleted.
+        """
+        if not keep_trainer_ids:
+            return 0
+        placeholders = ",".join(["?" for _ in keep_trainer_ids])
+        with self._db() as conn:
+            cur = conn.execute(
+                self._q(
+                    f"DELETE FROM trainer_cache "
+                    f"WHERE batch_id=? AND scope_key=? "
+                    f"AND trainer_id NOT IN ({placeholders})"
+                ),
+                [batch_id, scope_key] + list(keep_trainer_ids),
+            )
+        return cur.rowcount if hasattr(cur, "rowcount") else 0
+
     def get_all_trainer_scopes(self) -> list:
         """Return distinct scope_keys present in trainer_cache."""
         with self._db() as conn:

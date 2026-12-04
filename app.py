@@ -2196,7 +2196,8 @@ def webhook_batch_trainers_update():
         "exception_flag": False,
     }])
 
-    # ── Upsert metadata synchronously (fast, DB only) ─────────────────────────
+    # ── Upsert incoming trainers + remove stale ones (batch is authoritative) ──
+    incoming_ids = []
     for t in trainers:
         tid  = (t.get("id") or "").strip()
         role = (t.get("role") or "trainer").strip()
@@ -2206,6 +2207,14 @@ def webhook_batch_trainers_update():
             trainer_id=tid, batch_id=batch_id, scope_key=scope_key,
             name="",        # name fetched lazily from photo-encode step if needed
             role=role, centre_id=centre_id,
+        )
+        incoming_ids.append(tid)
+
+    removed = att_queue.remove_stale_trainers_for_batch(batch_id, scope_key, incoming_ids)
+    if removed:
+        logger.info(
+            f"[BatchTrainersWebhook] Removed {removed} stale trainer(s) "
+            f"from batch={batch_id!r} scope={scope_key!r}"
         )
 
     # ── Encode missing photos + reload in-memory cache (background) ──────────
