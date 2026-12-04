@@ -2106,9 +2106,10 @@ def webhook_batch_trainers_update():
             if(trainerList.size() > 0)
             {
                 body = {
-                    "batch_id":  input.ID.toString(),
-                    "centre_id": input.Centres.ID.toString(),
-                    "trainers":  trainerList
+                    "batch_id":   input.ID.toString(),
+                    "batch_name": input.Batch_ID,
+                    "centre_id":  input.Centres.ID.toString(),
+                    "trainers":   trainerList
                 };
                 webhookUrl = "https://trrain-attendance.onrender.com/api/webhook/batch-trainers-update";
                 if(thisapp.environment.linkname == "development")
@@ -3338,7 +3339,7 @@ def admin_sync_trainers():
         scope_batches: dict[str, list] = defaultdict(list)
         for b in batch_info:
             c_id      = b.get("centre_id", "")
-            scope_key = f"C:{c_id}" if c_id else None
+            scope_key = _build_scope_key([c_id], env) if c_id else None
             if scope_key:
                 scope_batches[scope_key].append(b)
 
