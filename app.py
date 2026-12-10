@@ -2973,6 +2973,29 @@ def verify_trainer():
         except Exception:
             pass
 
+        # ── 6b. Sequential login: if trainer already has an active check-in,
+        #        return it for auto-checkout. Trainer must scan again from scratch
+        #        for the next batch — no same-session batch picker shown.
+        active = att_queue.get_active_trainer_checkin(trainer_id, today_str)
+        if active:
+            active_batch_id   = active["batch_id"]
+            active_batch_name = att_queue.get_batch_name(active_batch_id) or active_batch_id
+            active_batch      = next((b for b in batches if b["batch_id"] == active_batch_id), None)
+            return jsonify({
+                "success":            True,
+                "has_active_checkin": True,
+                "trainer_id":         trainer_id,
+                "name":               trainer_name,
+                "batch_id":           active_batch_id,
+                "batch_name":         active_batch_name,
+                "centre_id":          active_batch.get("centre_id", "") if active_batch else "",
+                "role":               active_batch.get("role", "trainer") if active_batch else "trainer",
+                "scope_key":          scope_key_in,
+                "attendance_date":    today_str,
+                "zoho_record_id":     active.get("zoho_record_id", ""),
+                "is_checkout":        True,
+            })
+
         # ── 7. If multiple batches → ask frontend to show dropdown ─────────────
         if len(batches) > 1:
             batch_entries = []
@@ -3268,6 +3291,16 @@ def post_trainer_attendance():
             _trainer_checkin_inflight.add(_dedup_key)
 
         try:
+            # Co-trainer warning: if a co-trainer is checking in and the main
+            # trainer for this batch is already present, surface an info message.
+            # Informational only — does not block the check-in.
+            main_trainer_warning = None
+            if role != "trainer":
+                _main_ci = att_queue.get_main_trainer_checkin_today(batch_id, att_date)
+                if _main_ci:
+                    _mname = (_main_ci.get("name") or "").strip() or "Main trainer"
+                    main_trainer_warning = f"{_mname} has already logged in for this batch."
+
             payload = {
                 FIELD_TRAINER_ATT_TRAINER: trainer_id,
                 FIELD_TRAINER_ATT_TYPE:    trainer_type,
@@ -3336,11 +3369,12 @@ def post_trainer_attendance():
                 f"rec={new_rec_id} env={env!r}"
             )
             return jsonify({
-                "success":        True,
-                "is_checkout":    False,
-                "time":           now_time,
-                "zoho_record_id": new_rec_id,
-                "trainer_type":   trainer_type,
+                "success":               True,
+                "is_checkout":           False,
+                "time":                  now_time,
+                "zoho_record_id":        new_rec_id,
+                "trainer_type":          trainer_type,
+                "main_trainer_warning":  main_trainer_warning,
             })
         except Exception:
             # Release the in-flight claim on error so a retry can proceed.

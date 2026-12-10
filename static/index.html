@@ -2237,12 +2237,15 @@ async function postTrainerAttendance(verifyData, imageData) {
         '<i class="bi bi-box-arrow-right"></i>',
         'Checked out at ' + (result.time || ''));
     } else {
+      const roleLabel = verifyData.role !== 'trainer'
+        ? verifyData.role.replace('_', ' ') : 'Trainer';
+      const warnSuffix = result.main_trainer_warning
+        ? ' · ⚠ ' + result.main_trainer_warning : '';
       showBanner(esc(verifyData.name), 'success',
         '<i class="bi bi-person-check-fill"></i>',
-        'Trainer checked in — ' + (verifyData.role !== 'trainer'
-          ? verifyData.role.replace('_', ' ') : 'Trainer') + ' · ' + verifyData.batch_name);
+        'Trainer checked in — ' + roleLabel + ' · ' + verifyData.batch_name + warnSuffix);
     }
-    setTimeout(() => resetVerification(), 4500);
+    setTimeout(() => resetVerification(), result.main_trainer_warning ? 6000 : 4500);
   } catch (err) {
     console.error('[TrainerAttendance] post failed:', err);
     showBanner('Trainer attendance failed: ' + err.message, 'danger');
@@ -2260,6 +2263,15 @@ async function handleTrainerVerifyResponse(data, imageData) {
   if (data.already_complete) {
     showBanner(esc(data.name), 'info', null, data.message || 'Already checked in and out today.');
     setTimeout(() => resetVerification(), 4000);
+    return;
+  }
+  // Sequential login (Point B): active check-in found — auto-checkout, then
+  // reset to initial state. Trainer must scan again for the next batch.
+  if (data.has_active_checkin) {
+    showBanner(esc(data.name), 'info', '<i class="bi bi-box-arrow-right"></i>',
+      'Checking you out of ' + esc(data.batch_name) + '…');
+    await postTrainerAttendance(data, imageData);
+    // postTrainerAttendance calls resetVerification() on success — no batch picker shown.
     return;
   }
   if (data.needs_batch_selection) {

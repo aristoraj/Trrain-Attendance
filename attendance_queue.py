@@ -3323,6 +3323,40 @@ class AttendanceQueue:
                 ).fetchall()
         return [r["trainer_id"] for r in rows]
 
+    def get_active_trainer_checkin(self, trainer_id: str, date_str: str) -> dict | None:
+        """Return the trainer's checked-in-but-not-yet-checked-out row for today, or None.
+        Used to detect an active session before showing a new batch picker."""
+        with self._db() as conn:
+            row = conn.execute(
+                self._q(
+                    "SELECT * FROM trainer_checkin "
+                    "WHERE trainer_id=? AND attendance_date=? "
+                    "AND (checkout_time IS NULL OR checkout_time='') "
+                    "ORDER BY checkin_time DESC LIMIT 1"
+                ),
+                (trainer_id, date_str),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_main_trainer_checkin_today(self, batch_id: str, date_str: str) -> dict | None:
+        """Return today's check-in row for the main trainer of a batch, or None.
+        Used to show an informational warning to co-trainers."""
+        with self._db() as conn:
+            row = conn.execute(
+                self._q(
+                    "SELECT tc.trainer_id, tc.checkin_time, trc.name "
+                    "FROM trainer_checkin tc "
+                    "LEFT JOIN trainer_cache trc "
+                    "  ON trc.trainer_id=tc.trainer_id AND trc.batch_id=tc.batch_id "
+                    "WHERE tc.batch_id=? AND tc.attendance_date=? "
+                    "AND trc.role='trainer' "
+                    "AND (tc.checkout_time IS NULL OR tc.checkout_time='') "
+                    "LIMIT 1"
+                ),
+                (batch_id, date_str),
+            ).fetchone()
+        return dict(row) if row else None
+
     def get_trainer_checkin_today(self, trainer_id: str, batch_id: str, date_str: str) -> dict | None:
         """Return existing check-in row for this trainer+batch on date_str, or None."""
         with self._db() as conn:
