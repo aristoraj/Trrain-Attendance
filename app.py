@@ -4240,6 +4240,87 @@ def webhook_batch_exception_flag():
     })
 
 
+# ─── Centre GPS webhook ────────────────────────────────────────────────────────
+
+@app.route("/api/webhook/centre-gps-update", methods=["POST"])
+@limiter.limit("30 per minute")
+def webhook_centre_gps_update():
+    """
+    Called by a Zoho Creator Deluge workflow when Centre_Latitude or
+    Centre_Longitude is saved/edited on the Centres form.
+    Updates centre_meta so the GPS distance gate uses fresh coords immediately.
+
+    Deluge trigger: On Edit of Centres form (workflow).
+
+    Deluge snippet:
+        centreId   = input.ID.toString();
+        centreName = input.Centre_Name.toString();
+        lat        = input.Centre_Latitude.toString();
+        lng        = input.Centre_Longitude.toString();
+        if(lat != "" && lng != "")
+        {
+            payload = Map();
+            payload.put("centre_id",   centreId);
+            payload.put("centre_name", centreName);
+            payload.put("lat",         lat);
+            payload.put("lng",         lng);
+            webhookUrl = "https://trrain-attendance.onrender.com/api/webhook/centre-gps-update";
+            if(thisapp.environment.linkname == "development")
+            {
+                webhookUrl = "https://trrain-attendance-1.onrender.com/api/webhook/centre-gps-update";
+            }
+            response = invokeurl
+            [
+                url     :webhookUrl
+                type    :POST
+                body    :payload.toString()
+                headers :{"X-Webhook-Secret":"<ADMIN_SECRET>","Content-Type":"application/json"}
+            ];
+            info response;
+        }
+
+    Auth: pass ADMIN_SECRET in X-Webhook-Secret header.
+    Do NOT pass as ?secret= URL param — appears in Zoho/Render logs.
+    """
+    secret = request.headers.get("X-Webhook-Secret", "") or request.args.get("secret", "")
+    if not _hmac.compare_digest(secret, ADMIN_SECRET):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    data        = request.get_json(force=True, silent=True) or {}
+    centre_id   = str(data.get("centre_id",   "")).strip()
+    centre_name = str(data.get("centre_name", "")).strip()
+
+    if not centre_id:
+        return jsonify({"error": "centre_id is required"}), 400
+
+    try:
+        lat = float(data["lat"]) if data.get("lat") not in (None, "") else None
+        lng = float(data["lng"]) if data.get("lng") not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "lat and lng must be numeric"}), 400
+
+    if lat is None or lng is None:
+        return jsonify({"error": "lat and lng are required"}), 400
+
+    # Preserve existing zone data — only GPS is changing
+    zone_id, zone_name = att_queue.get_zone_for_centre(centre_id)
+
+    att_queue.upsert_centre_meta(
+        centre_id=centre_id,
+        zone_id=zone_id,
+        zone_name=zone_name,
+        centre_name=centre_name,
+        lat=lat,
+        lng=lng,
+    )
+
+    logger.info(
+        f"[CentreGPS] Webhook updated centre_id={centre_id!r} "
+        f"({centre_name}): lat={lat}, lng={lng}"
+    )
+    return jsonify({"success": True, "centre_id": centre_id, "lat": lat, "lng": lng}), 200
+
+
 # ─── SDK data-loading endpoints ───────────────────────────────────────────────
 
 @app.route("/api/config")
