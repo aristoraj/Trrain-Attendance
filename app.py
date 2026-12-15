@@ -4076,7 +4076,7 @@ def webhook_student_removed():
     (student_cache + face_embeddings) and evicts them from all warm in-memory
     face caches so they can no longer mark attendance immediately.
 
-    Auth  : ?secret=<ADMIN_SECRET> query param
+    Auth  : ADMIN_SECRET in X-Webhook-Secret header OR ?secret= query param
     Env   : "environment" request header (thisapp.environment.linkname)
 
     Body (JSON):
@@ -4117,7 +4117,7 @@ def webhook_student_removed():
         }
     """
     # ── Auth ──────────────────────────────────────────────────────────────────
-    secret = request.headers.get("X-Webhook-Secret", "")
+    secret = request.headers.get("X-Webhook-Secret", "") or request.args.get("secret", "")
     if not _hmac.compare_digest(secret, ADMIN_SECRET):
         return jsonify({"error": "Unauthorized"}), 401
 
