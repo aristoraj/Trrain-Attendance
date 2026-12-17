@@ -1662,6 +1662,35 @@ class ZohoCreatorAPI:
         logger.info(f"fetch_student_centre_map: {len(mapping)} students with centre/batch from env='{env or 'production'}'")
         return mapping
 
+    def fetch_batch_centre_map(self, env: str = "", batch_ids: list | None = None) -> dict:
+        """
+        Lightweight fetch: returns {batch_id: centre_id} by querying All_Batches.
+        Used as a fallback when a student's own Creator record has no Centre_Name.
+        """
+        if not batch_ids:
+            return {}
+        url = f"{self._base_url}/report/{ZOHO_BATCHES_REPORT}"
+        mapping: dict = {}
+        batch_size = 50
+        for i in range(0, len(batch_ids), batch_size):
+            batch = batch_ids[i:i + batch_size]
+            criteria = "||".join(f"(ID=={bid})" for bid in batch)
+            params = {"criteria": criteria, "limit": batch_size,
+                      "fields": f"ID,{FIELD_BATCH_CENTER}"}
+            try:
+                resp = self._request("get", url, params=params, env=env, timeout=30)
+                resp.raise_for_status()
+                for rec in resp.json().get("data", []):
+                    bid = str(rec.get("ID") or "").strip()
+                    centre_raw = rec.get(FIELD_BATCH_CENTER) or {}
+                    cid = str(centre_raw.get("ID") or "") if isinstance(centre_raw, dict) else ""
+                    if bid and cid:
+                        mapping[bid] = cid
+            except Exception as e:
+                logger.warning(f"fetch_batch_centre_map batch {i}: {e}")
+        logger.info(f"fetch_batch_centre_map: {len(mapping)} batches with centre from env='{env or 'production'}'")
+        return mapping
+
     # ─── Utility ───────────────────────────────────────────────────────────────
 
     def test_connection(self) -> dict:

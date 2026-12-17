@@ -6111,15 +6111,53 @@ def admin_sync_student_centres():
             except Exception as e:
                 logger.warning(f"[SyncStudentCentres] env='{env or 'production'}': {e}")
 
-        # 3. Update DB
+        # 3. Update DB (first pass — from student's own Creator record)
         updated = att_queue.bulk_update_student_centre_ids(mapping)
-        logger.info(f"[SyncStudentCentres] updated {updated} rows from {len(mapping)} Zoho records.")
+        logger.info(f"[SyncStudentCentres] pass-1 updated {updated} rows from {len(mapping)} Zoho records.")
+
+        # 4. Second pass: students still missing centre_id but have batch_id
+        #    → infer centre from their batch record
+        with att_queue._db() as conn:
+            still_missing = conn.execute(
+                att_queue._q(
+                    "SELECT DISTINCT student_id, batch_id FROM student_cache "
+                    "WHERE centre_id = '' AND batch_id != ''"
+                )
+            ).fetchall()
+
+        batch_ids_needed = list({r["batch_id"] for r in still_missing})
+        batch_centre: dict = {}
+        if batch_ids_needed:
+            for env in ["", "development"]:
+                try:
+                    partial = zoho.fetch_batch_centre_map(env=env, batch_ids=batch_ids_needed)
+                    for bid, cid in partial.items():
+                        if bid not in batch_centre:
+                            batch_centre[bid] = cid
+                except Exception as e:
+                    logger.warning(f"[SyncStudentCentres] batch-centre env='{env or 'production'}': {e}")
+
+        if batch_centre:
+            # Build student→centre map from batch→centre
+            inferred = {r["student_id"]: {"centre_id": batch_centre[r["batch_id"]], "batch_id": ""}
+                        for r in still_missing if r["batch_id"] in batch_centre}
+            updated2 = att_queue.bulk_update_student_centre_ids(inferred)
+            logger.info(f"[SyncStudentCentres] pass-2 (batch inference) updated {updated2} rows.")
+            updated += updated2
+        else:
+            updated2 = 0
+
         return jsonify({
             "success": True,
             "students_missing": len(missing_ids),
             "zoho_records": len(mapping),
             "db_rows_updated": updated,
-            "message": f"{len(missing_ids)} students missing centre/batch — fetched {len(mapping)} from Zoho, updated {updated} DB rows.",
+            "message": (
+                f"{len(missing_ids)} students missing centre/batch — "
+                f"updated {updated} DB rows "
+                f"(pass-1: {updated - updated2} from trainee record, "
+                f"pass-2: {updated2} inferred from batch)."
+            ),
         })
     except Exception as e:
         logger.error(f"[SyncStudentCentres] {e}", exc_info=True)
