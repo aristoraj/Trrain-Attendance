@@ -1528,27 +1528,27 @@ def _run_batch_sync_inner():
     except Exception as e:
         logger.error(f"[BatchSync] GPS safety net failed: {e}")
 
-    # Safety net: students with no centre_id — fetch from Zoho trainee report
+    # Safety net: students with no centre_id or batch_id — fetch from Zoho All_Trainees report
     try:
         missing_cid = att_queue.get_students_missing_centre_id()
         if missing_cid:
             logger.info(
-                f"[BatchSync] Centre-ID safety net: {len(missing_cid)} student(s) "
-                f"with empty centre_id — fetching from Zoho..."
+                f"[BatchSync] Centre/Batch safety net: {len(missing_cid)} student(s) "
+                f"with empty centre_id or batch_id — fetching from Zoho..."
             )
             mapping = zoho.fetch_student_centre_map(env="", student_ids=missing_cid)
             if mapping:
                 updated = att_queue.bulk_update_student_centre_ids(mapping)
                 logger.info(
-                    f"[BatchSync] Centre-ID safety net: updated {updated}/{len(missing_cid)} "
+                    f"[BatchSync] Centre/Batch safety net: updated {updated}/{len(missing_cid)} "
                     f"student(s) (Zoho returned {len(mapping)} mapping(s))."
                 )
             else:
-                logger.warning("[BatchSync] Centre-ID safety net: no mapping returned from Zoho.")
+                logger.warning("[BatchSync] Centre/Batch safety net: no mapping returned from Zoho.")
         else:
-            logger.info("[BatchSync] Centre-ID safety net: all students have centre_id — OK.")
+            logger.info("[BatchSync] Centre/Batch safety net: all students have centre_id and batch_id — OK.")
     except Exception as e:
-        logger.error(f"[BatchSync] Centre-ID safety net failed: {e}")
+        logger.error(f"[BatchSync] Centre/Batch safety net failed: {e}")
 
     # Sync trainer metadata for all scopes (F3) — no photo encoding at 2am (preserve existing)
     try:

@@ -2712,10 +2712,13 @@ class AttendanceQueue:
         return [c for c in centre_ids if c not in synced]
 
     def get_students_missing_centre_id(self) -> list:
-        """Return distinct student_ids where centre_id is empty."""
+        """Return distinct student_ids where centre_id or batch_id column is empty."""
         with self._db() as conn:
             rows = conn.execute(
-                self._q("SELECT DISTINCT student_id FROM student_cache WHERE centre_id = ''")
+                self._q(
+                    "SELECT DISTINCT student_id FROM student_cache "
+                    "WHERE centre_id = '' OR batch_id = ''"
+                )
             ).fetchall()
         return [r["student_id"] for r in rows]
 
