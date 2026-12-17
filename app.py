@@ -6077,34 +6077,37 @@ def admin_sync_centre_gps():
 @app.route("/api/admin/sync-student-centres", methods=["POST"])
 def admin_sync_student_centres():
     """
-    Find students in student_cache with centre_id='' then fetch only those IDs
-    from Zoho (CV_Management) to get their Centre_Name and update the DB.
+    Find students in student_cache missing centre_id OR batch_id, fetch those
+    fields from Zoho (CV_Management) and update the DB.
     """
     err = _admin_auth()
     if err: return err
 
     try:
-        # 1. Find student IDs that actually need updating
+        # 1. Find student IDs missing centre_id or batch_id
         with att_queue._db() as conn:
             rows = conn.execute(
-                att_queue._q("SELECT DISTINCT student_id FROM student_cache WHERE centre_id = ''")
+                att_queue._q(
+                    "SELECT DISTINCT student_id FROM student_cache "
+                    "WHERE centre_id = '' OR batch_id = ''"
+                )
             ).fetchall()
         missing_ids = [r["student_id"] for r in rows]
 
         if not missing_ids:
             return jsonify({"success": True, "zoho_records": 0, "db_rows_updated": 0,
-                            "message": "All students already have centre_id — nothing to update."})
+                            "message": "All students already have centre_id and batch_id — nothing to update."})
 
-        logger.info(f"[SyncStudentCentres] {len(missing_ids)} students need centre_id update.")
+        logger.info(f"[SyncStudentCentres] {len(missing_ids)} students need centre/batch update.")
 
-        # 2. Fetch only those student IDs from Zoho (batch by criteria, 50 at a time)
+        # 2. Fetch from Zoho for both envs
         mapping: dict = {}
         for env in ["", "development"]:
             try:
                 partial = zoho.fetch_student_centre_map(env=env, student_ids=missing_ids)
-                for sid, cid in partial.items():
+                for sid, val in partial.items():
                     if sid not in mapping:
-                        mapping[sid] = cid
+                        mapping[sid] = val
             except Exception as e:
                 logger.warning(f"[SyncStudentCentres] env='{env or 'production'}': {e}")
 
@@ -6116,7 +6119,7 @@ def admin_sync_student_centres():
             "students_missing": len(missing_ids),
             "zoho_records": len(mapping),
             "db_rows_updated": updated,
-            "message": f"{len(missing_ids)} students had no centre_id — fetched {len(mapping)} from Zoho, updated {updated} DB rows.",
+            "message": f"{len(missing_ids)} students missing centre/batch — fetched {len(mapping)} from Zoho, updated {updated} DB rows.",
         })
     except Exception as e:
         logger.error(f"[SyncStudentCentres] {e}", exc_info=True)

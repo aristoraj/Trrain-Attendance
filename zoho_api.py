@@ -1604,8 +1604,8 @@ class ZohoCreatorAPI:
 
     def fetch_student_centre_map(self, env: str = "", student_ids: list | None = None) -> dict:
         """
-        Lightweight fetch: returns {student_id: centre_id}.
-        No photo downloads, no encoding — just ID + Centre_Name field.
+        Lightweight fetch: returns {student_id: {"centre_id": ..., "batch_id": ...}}.
+        No photo downloads, no encoding — just ID + Centre_Name + Batch_ID fields.
 
         If student_ids is provided, fetches only those records (batched by 50
         IDs per Zoho criteria call).  Otherwise fetches all students paginated.
@@ -1620,17 +1620,19 @@ class ZohoCreatorAPI:
                     continue
                 centre_raw = rec.get(FIELD_STUDENT_CENTER) or {}
                 cid = str(centre_raw.get("ID") or "") if isinstance(centre_raw, dict) else ""
-                if cid:
-                    mapping[sid] = cid
+                batch_raw = rec.get(FIELD_STUDENT_BATCH) or {}
+                bid = str(batch_raw.get("ID") or batch_raw) if isinstance(batch_raw, dict) else str(batch_raw or "")
+                if cid or bid:
+                    mapping[sid] = {"centre_id": cid, "batch_id": bid}
 
+        fields = f"ID,{FIELD_STUDENT_CENTER},{FIELD_STUDENT_BATCH}"
         if student_ids:
             # Fetch only the IDs that need updating, 50 at a time
             batch_size = 50
             for i in range(0, len(student_ids), batch_size):
                 batch = student_ids[i:i + batch_size]
                 criteria = "||".join(f"(ID=={sid})" for sid in batch)
-                params = {"criteria": criteria, "limit": batch_size,
-                          "fields": f"ID,{FIELD_STUDENT_CENTER}"}
+                params = {"criteria": criteria, "limit": batch_size, "fields": fields}
                 try:
                     resp = self._request("get", url, params=params, env=env, timeout=30)
                     resp.raise_for_status()
@@ -1642,8 +1644,7 @@ class ZohoCreatorAPI:
             page_start = 1
             page_size  = 200
             while True:
-                params = {"from": page_start, "limit": page_size,
-                          "fields": f"ID,{FIELD_STUDENT_CENTER}"}
+                params = {"from": page_start, "limit": page_size, "fields": fields}
                 try:
                     resp = self._request("get", url, params=params, env=env, timeout=30)
                     resp.raise_for_status()
@@ -1658,7 +1659,7 @@ class ZohoCreatorAPI:
                     break
                 page_start += page_size
 
-        logger.info(f"fetch_student_centre_map: {len(mapping)} students with centre from env='{env or 'production'}'")
+        logger.info(f"fetch_student_centre_map: {len(mapping)} students with centre/batch from env='{env or 'production'}'")
         return mapping
 
     # ─── Utility ───────────────────────────────────────────────────────────────

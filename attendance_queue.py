@@ -2442,22 +2442,51 @@ class AttendanceQueue:
 
     def bulk_update_student_centre_ids(self, student_centre_map: dict) -> int:
         """
-        Update centre_id in student_cache from a {student_id: centre_id} map.
-        Only overwrites rows where centre_id is currently empty.
+        Update centre_id and batch_id in student_cache.
+        Accepts {student_id: {"centre_id": ..., "batch_id": ...}} or legacy
+        {student_id: centre_id_string} for backwards compatibility.
+        Only overwrites a column when it is currently empty.
         Returns the number of rows updated.
         """
         if not student_centre_map:
             return 0
+        import json as _json
         updated = 0
         with self._db() as conn:
-            for sid, cid in student_centre_map.items():
-                if not cid:
-                    continue
-                result = conn.execute(
-                    self._q("UPDATE student_cache SET centre_id = ? WHERE student_id = ? AND centre_id = ''"),
-                    (cid, sid),
-                )
-                updated += result.rowcount
+            for sid, val in student_centre_map.items():
+                if isinstance(val, dict):
+                    cid = val.get("centre_id", "")
+                    bid = val.get("batch_id", "")
+                else:
+                    cid = val
+                    bid = ""
+                if cid:
+                    r = conn.execute(
+                        self._q("UPDATE student_cache SET centre_id = ? WHERE student_id = ? AND centre_id = ''"),
+                        (cid, sid),
+                    )
+                    updated += r.rowcount
+                if bid:
+                    conn.execute(
+                        self._q("UPDATE student_cache SET batch_id = ? WHERE student_id = ? AND batch_id = ''"),
+                        (bid, sid),
+                    )
+                    # keep meta_json in sync
+                    rows = conn.execute(
+                        self._q("SELECT rowid, meta_json FROM student_cache WHERE student_id = ?"),
+                        (sid,),
+                    ).fetchall()
+                    for row in rows:
+                        try:
+                            meta = _json.loads(row["meta_json"] or "{}")
+                        except Exception:
+                            meta = {}
+                        if not meta.get("batch_id"):
+                            meta["batch_id"] = bid
+                            conn.execute(
+                                self._q("UPDATE student_cache SET meta_json = ? WHERE rowid = ?"),
+                                (_json.dumps(meta), row["rowid"]),
+                            )
         return updated
 
     def load_students_from_db(self, scope_key: str) -> list | None:

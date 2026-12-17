@@ -957,10 +957,10 @@ function renderToolsTab() {
         </div>
         <p style="font-size:13px;color:#64748b;margin-bottom:18px;line-height:1.6">
           Fetches every trainee from Zoho (CV_Management) and updates the
-          <code>centre_id</code> column in student_cache for any row that is
+          <code>centre_id</code> and <code>batch_id</code> columns in student_cache for any row that is
           currently empty. Required for the GPS distance gate (F1) to work.
         </p>
-        <button class="btn-search" id="btn-sync-student-centres" onclick="syncStudentCentres()" style="background:#7c3aed">⟳ Sync Student Centres</button>
+        <button class="btn-search" id="btn-sync-student-centres" onclick="syncStudentCentres()" style="background:#7c3aed">⟳ Sync Centre &amp; Batch</button>
         <div id="sync-student-centres-result" style="margin-top:16px;font-size:13px"></div>
       </div>
 
