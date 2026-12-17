@@ -686,8 +686,18 @@ class ZohoCreatorAPI:
                     name = str(record.get(FIELD_STUDENT_NAME) or "").strip()
                     num  = str(record.get(FIELD_STUDENT_NUMBER) or "").strip()
                     if sid:
-                        no_photo_out.append({"id": sid, "name": name,
-                                             "student_number": num, "batch_id": rec_batch_id})
+                        _c_raw = record.get(FIELD_STUDENT_CENTER) or {}
+                        _no_photo_cid = str(_c_raw.get("ID") or "") if isinstance(_c_raw, dict) else ""
+                        _no_photo_meta: dict = {}
+                        if _no_photo_cid:
+                            _no_photo_meta["centre_id"] = _no_photo_cid
+                        if rec_batch_id:
+                            _no_photo_meta["batch_id"] = rec_batch_id
+                        no_photo_out.append({
+                            "id": sid, "name": name, "student_number": num,
+                            "batch_id": rec_batch_id, "centre_id": _no_photo_cid,
+                            "meta_json": json.dumps(_no_photo_meta) if _no_photo_meta else "{}",
+                        })
 
             logger.info(
                 f"Page {page_start}: {len(records)} fetched, "
