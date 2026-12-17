@@ -2471,12 +2471,12 @@ class AttendanceQueue:
                         self._q("UPDATE student_cache SET batch_id = ? WHERE student_id = ? AND batch_id = ''"),
                         (bid, sid),
                     )
-                    # keep meta_json in sync
-                    rows = conn.execute(
-                        self._q("SELECT rowid, meta_json FROM student_cache WHERE student_id = ?"),
+                    # keep meta_json in sync for rows that still lack batch_id in JSON
+                    scope_rows = conn.execute(
+                        self._q("SELECT scope_key, meta_json FROM student_cache WHERE student_id = ?"),
                         (sid,),
                     ).fetchall()
-                    for row in rows:
+                    for row in scope_rows:
                         try:
                             meta = _json.loads(row["meta_json"] or "{}")
                         except Exception:
@@ -2484,8 +2484,8 @@ class AttendanceQueue:
                         if not meta.get("batch_id"):
                             meta["batch_id"] = bid
                             conn.execute(
-                                self._q("UPDATE student_cache SET meta_json = ? WHERE rowid = ?"),
-                                (_json.dumps(meta), row["rowid"]),
+                                self._q("UPDATE student_cache SET meta_json = ? WHERE student_id = ? AND scope_key = ?"),
+                                (_json.dumps(meta), sid, row["scope_key"]),
                             )
         return updated
 
