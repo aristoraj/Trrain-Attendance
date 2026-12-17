@@ -2466,6 +2466,22 @@ class AttendanceQueue:
                         (cid, sid),
                     )
                     updated += r.rowcount
+                    # keep meta_json.centre_id in sync
+                    scope_rows = conn.execute(
+                        self._q("SELECT scope_key, meta_json FROM student_cache WHERE student_id = ?"),
+                        (sid,),
+                    ).fetchall()
+                    for row in scope_rows:
+                        try:
+                            meta = _json.loads(row["meta_json"] or "{}")
+                        except Exception:
+                            meta = {}
+                        if not meta.get("centre_id"):
+                            meta["centre_id"] = cid
+                            conn.execute(
+                                self._q("UPDATE student_cache SET meta_json = ? WHERE student_id = ? AND scope_key = ?"),
+                                (_json.dumps(meta), sid, row["scope_key"]),
+                            )
                 if bid:
                     conn.execute(
                         self._q("UPDATE student_cache SET batch_id = ? WHERE student_id = ? AND batch_id = ''"),

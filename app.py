@@ -6084,12 +6084,13 @@ def admin_sync_student_centres():
     if err: return err
 
     try:
-        # 1. Find student IDs missing centre_id or batch_id
+        # 1. Find student IDs missing centre_id (column OR meta_json) or batch_id
         with att_queue._db() as conn:
             rows = conn.execute(
                 att_queue._q(
                     "SELECT DISTINCT student_id FROM student_cache "
-                    "WHERE centre_id = '' OR batch_id = ''"
+                    "WHERE centre_id = '' OR batch_id = '' "
+                    "OR (meta_json NOT LIKE '%\"centre_id\"%' OR meta_json LIKE '%\"centre_id\": \"\"%' OR meta_json LIKE '%\"centre_id\":\"\"%')"
                 )
             ).fetchall()
         missing_ids = [r["student_id"] for r in rows]
@@ -6121,7 +6122,9 @@ def admin_sync_student_centres():
             still_missing = conn.execute(
                 att_queue._q(
                     "SELECT DISTINCT student_id, batch_id FROM student_cache "
-                    "WHERE centre_id = '' AND batch_id != ''"
+                    "WHERE (centre_id = '' OR meta_json NOT LIKE '%\"centre_id\"%' "
+                    "       OR meta_json LIKE '%\"centre_id\": \"\"%' OR meta_json LIKE '%\"centre_id\":\"\"%') "
+                    "AND batch_id != ''"
                 )
             ).fetchall()
 
